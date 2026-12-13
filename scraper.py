@@ -314,23 +314,55 @@ def pick_swiggy_items(candidates: list, dish: str, brand: str = "", limit: int =
         for item in selected
     ]
 
+async def _set_swiggy_location_cookies(page, lat: float, lng: float, area: str):
+    loc_payload = json.dumps({
+        "lat": lat,
+        "lng": lng,
+        "address": area or "India",
+        "area": area or "",
+        "showUserDefaultAddressHint": False
+    })
+    encoded_loc = urllib.parse.quote(loc_payload)
+    js = f"""
+    (() => {{
+        document.cookie = "userLocation={encoded_loc}; path=/; domain=.swiggy.com; max-age=86400";
+        document.cookie = "_guest_tid={random.randint(10000000, 99999999)}; path=/; domain=.swiggy.com; max-age=86400";
+    }})()
+    """
+    try:
+        await page.evaluate(js)
+    except Exception as e:
+        print("Swiggy cookie set warning:", e)
+
 async def _fetch_swiggy_api(browser, page, lat, lng, query):
     encoded = urllib.parse.quote(query)
     api_url = (
         f"https://www.swiggy.com/dapi/restaurants/search/v3"
-        f"?lat={lat}&lng={lng}&str={encoded}&trackingId=undefined"
-        f"&submitAction=ENTER&queryUniqueId={random.randint(100,999)}&selectedPLTab=DISH"
+        f"?lat={lat}&lng={lng}&str={encoded}&trackingId=null"
+        f"&submitAction=ENTER&queryUniqueId={random.randint(100000,999999)}&selectedPLTab=DISH"
     )
-    js = f'(async () => {{ const r = await fetch("{api_url}"); return await r.text(); }})()'
+    js = f"""
+    (async () => {{
+        const r = await fetch("{api_url}", {{
+            credentials: "include",
+            headers: {{
+                "accept": "application/json, text/plain, */*",
+                "x-requested-with": "XMLHttpRequest"
+            }}
+        }});
+        if (!r.ok) return "";
+        return await r.text();
+    }})()
+    """
     for attempt in range(3):
         try:
             active_page = browser.main_tab or page
             raw = await active_page.evaluate(js, await_promise=True)
-            if raw:
+            if raw and raw.strip().startswith("{"):
                 return json.loads(raw)
         except Exception as e:
             print(f"Swiggy retry {attempt + 1} ({query}):", e)
-            await asyncio.sleep(2.2)
+        await asyncio.sleep(1.8)
     return None
 
 # ---------------- 2. ZOMATO ----------------
@@ -343,12 +375,18 @@ async def _resolve_zomato_location(page, area: str, location: str):
         try:
             loc_api = f"https://www.zomato.com/webroutes/location/search?q={urllib.parse.quote(query)}"
             raw = await page.evaluate(
-                f'(async () => {{ const r = await fetch("{loc_api}"); return await r.text(); }})()',
+                f"""(async () => {{
+                    const r = await fetch("{loc_api}", {{
+                        credentials: "include",
+                        headers: {{ "accept": "application/json", "x-requested-with": "XMLHttpRequest" }}
+                    }});
+                    return r.ok ? await r.text() : "";
+                }})()""",
                 await_promise=True,
             )
-            data = json.loads(raw) if raw else {}
+            data = json.loads(raw) if raw and raw.strip().startswith("{") else {}
             suggestions = data.get("locationSuggestions") or data.get("suggestions") or []
-            for best in suggestions[:3]:
+            for best in suggestions[:4]:
                 title = (best.get("title") or best.get("name") or "").lower()
                 city_name = (best.get("city_name") or "").lower()
                 raw_url = (best.get("order_url") or best.get("url") or "").lower()
@@ -425,7 +463,7 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
     items = []
     try:
         await page.get("https://www.zomato.com/")
-        await page.sleep(2.5)
+        await page.sleep(2.2)
 
         loc_ctx = await _resolve_zomato_location(page, area, location)
         if not loc_ctx:
@@ -451,10 +489,16 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
                     params += f"&cityId={city_id}&entityType={entity_type}&entityId={entity_id}"
                 suggest_url = f"https://www.zomato.com/webroutes/search/autoSuggest?{params}"
                 raw_suggest = await page.evaluate(
-                    f'(async () => {{ const r = await fetch("{suggest_url}"); return await r.text(); }})()',
+                    f"""(async () => {{
+                        const r = await fetch("{suggest_url}", {{
+                            credentials: "include",
+                            headers: {{ "accept": "application/json", "x-requested-with": "XMLHttpRequest" }}
+                        }});
+                        return r.ok ? await r.text() : "";
+                    }})()""",
                     await_promise=True,
                 )
-                suggest_data = json.loads(raw_suggest) if raw_suggest else {}
+                suggest_data = json.loads(raw_suggest) if raw_suggest and raw_suggest.strip().startswith("{") else {}
                 _collect_zomato_brand_urls(suggest_data, brand_parts, found_urls)
                 if not found_urls and core_parts:
                     _collect_zomato_brand_urls(suggest_data, core_parts, found_urls)
@@ -474,15 +518,22 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
 
                 menu_api = f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(order_path)}"
                 raw_menu = await page.evaluate(
-                    f'(async () => {{ const r = await fetch("{menu_api}"); return await r.text(); }})()',
+                    f"""(async () => {{
+                        const r = await fetch("{menu_api}", {{
+                            credentials: "include",
+                            headers: {{ "accept": "application/json", "x-requested-with": "XMLHttpRequest" }}
+                        }});
+                        return r.ok ? await r.text() : "";
+                    }})()""",
                     await_promise=True,
                 )
                 all_dishes = []
-                _extract_zomato_menu_dishes(json.loads(raw_menu) if raw_menu else {}, all_dishes)
+                if raw_menu and raw_menu.strip().startswith("{"):
+                    _extract_zomato_menu_dishes(json.loads(raw_menu), all_dishes)
 
                 if not all_dishes:
                     await page.get(full_order_url)
-                    await page.sleep(3)
+                    await page.sleep(2.8)
                     raw_dom = await page.evaluate("""
                     (() => {
                         const out = [];
@@ -526,7 +577,7 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
         # 2. General Zomato Restaurants
         sep = "&" if "?" in delivery_url else "?"
         await page.get(f"{delivery_url}{sep}q={urllib.parse.quote(main_cat)}")
-        await page.sleep(2.8)
+        await page.sleep(2.5)
 
         final_url = (await page.evaluate("window.location.href") or "").lower()
         if not any(tok in final_url for tok in area_tokens) and not any(f"/{c}/" in final_url for c in ZOMATO_CITY_IDS if c in " ".join(area_tokens)):
@@ -535,7 +586,7 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
 
         for _ in range(2):
             await page.evaluate("window.scrollBy(0, 850)")
-            await page.sleep(0.8)
+            await page.sleep(0.7)
 
         rule = CATEGORY_RULES.get(main_cat, {"allow": [main_cat], "block": []})
         allow_js = json.dumps(rule["allow"])
@@ -550,9 +601,9 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
             const list = [];
             const seen = new Set();
 
-            for (const h4 of document.querySelectorAll('h4')) {{
+            for (const h4 of document.querySelectorAll('h4, p[class*="sc-"]')) {{
                 const restName = (h4.innerText || "").trim();
-                if (!restName || restName.includes(",") || restName.length < 3 || restName.length > 60) continue;
+                if (!restName || restName.includes(",") || restName.includes("₹") || restName.length < 3 || restName.length > 55) continue;
                 const lowName = restName.toLowerCase();
                 if (seen.has(lowName)) continue;
 
@@ -564,12 +615,12 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
                 for (let i = 0; i < 6 && card; i++) {{
                     const t = card.innerText || "";
                     const m = t.match(/₹\\s?(\\d+)(?!\\s*(?:off|cashback|save|discount))/i);
-                    if (m) {{
+                    const a = h4.closest('a[href]') || card.querySelector('a[href*="/order"]') || card.querySelector('a[href*="/info"]') || card.closest('a[href]');
+                    if (m && a && a.href) {{
                         price = parseInt(m[1], 10);
                         cardText = t.toLowerCase();
                         if (cardText.includes("for two")) price = Math.round(price / 2);
-                        const a = h4.closest('a[href]') || card.querySelector('a[href*="/order"]') || card.querySelector('a[href*="/info"]') || card.closest('a[href]');
-                        if (a && a.href) href = a.href;
+                        href = a.href;
                         break;
                     }}
                     card = card.parentElement;
@@ -611,6 +662,15 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
     return items
 
 # ---------------- MAIN RUNNER ----------------
+def _cleanup_profile_locks():
+    for fname in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        fpath = os.path.join(PROFILE_DIR, fname)
+        try:
+            if os.path.lexists(fpath):
+                os.remove(fpath)
+        except Exception:
+            pass
+
 async def _run_nodriver(dish: str, location: str, brand: str = "", lat=None, lng=None, area: str = ""):
     if lat is None or lng is None:
         return []
@@ -631,6 +691,8 @@ async def _run_nodriver(dish: str, location: str, brand: str = "", lat=None, lng
 
     try:
         os.makedirs(PROFILE_DIR, exist_ok=True)
+        _cleanup_profile_locks()
+
         is_linux = sys.platform.startswith("linux")
         start_kwargs = {
             "headless": False,
@@ -642,13 +704,16 @@ async def _run_nodriver(dish: str, location: str, brand: str = "", lat=None, lng
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
                 "--disable-gpu",
+                "--disable-blink-features=AutomationControlled",
+                "--window-size=1280,800",
             ]
 
         browser = await uc.start(**start_kwargs)
 
         # 1. SWIGGY LIVE
         page = await browser.get("https://www.swiggy.com/")
-        await page.sleep(3.5)
+        await page.sleep(2.5)
+        await _set_swiggy_location_cookies(page, lat, lng, area or location)
 
         if brand:
             clean_q = get_short_brand_query(brand, dish)
@@ -678,7 +743,11 @@ async def _run_nodriver(dish: str, location: str, brand: str = "", lat=None, lng
         print("nodriver main error:", e)
     finally:
         if browser:
-            browser.stop()
+            try:
+                browser.stop()
+            except Exception:
+                pass
+        _cleanup_profile_locks()
 
     return results
 
