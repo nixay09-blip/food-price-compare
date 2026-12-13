@@ -442,19 +442,54 @@ def _brand_slug_variants(brand: str) -> list:
         variants.append(no_generic)
     return variants
 
+def _walk_zomato_json(obj, dishes: list, seen: set):
+    if isinstance(obj, dict):
+        name = obj.get("name")
+        raw_price = obj.get("price") or obj.get("min_price") or obj.get("display_price") or obj.get("default_price")
+        if isinstance(name, str) and raw_price is not None and not obj.get("cuisines") and not obj.get("resId"):
+            m = re.search(r"(\d+(?:\.\d+)?)", str(raw_price))
+            if m:
+                price = float(m.group(1))
+                cleaned = clean_name(name)
+                if 25 <= price <= 2500 and len(cleaned) >= 3 and cleaned not in seen:
+                    seen.add(cleaned)
+                    dishes.append({"name": cleaned, "price": price})
+                    return
+        for v in obj.values():
+            _walk_zomato_json(v, dishes, seen)
+    elif isinstance(obj, list):
+        for it in obj:
+            _walk_zomato_json(it, dishes, seen)
+
 def _extract_zomato_menu_from_html_or_json(text: str) -> list:
     dishes = []
     seen = set()
+    if not text:
+        return dishes
 
-    # 1. JSON dish objects inside Zomato getPage / __PRELOADED_STATE__
-    for m in re.finditer(r'"name"\s*:\s*"([^"]{3,85})"\s*,\s*"[^"]*"\s*:\s*[^,]+,\s*"(?:price|min_price|default_price|display_price)"\s*:\s*"?(?:₹\s*)?(\d+(?:\.\d+)?)"?', text):
-        name = clean_name(m.group(1))
-        price = float(m.group(2))
-        if 25 <= price <= 2500 and name not in seen:
-            seen.add(name)
-            dishes.append({"name": name, "price": price})
+    stripped = text.strip()
 
-    # 2. HTML <h3>Dish Name</h3> ... ₹Price blocks
+    # 1. Direct JSON from /webroutes/getPage
+    if stripped.startswith("{"):
+        try:
+            _walk_zomato_json(json.loads(stripped), dishes, seen)
+            if dishes:
+                return dishes
+        except Exception:
+            pass
+
+    # 2. Embedded __PRELOADED_STATE__ inside Zomato HTML
+    m_state = re.search(r"window\.__PRELOADED_STATE__\s*=\s*JSON\.parse\(\"(.+?)\"\);", text)
+    if m_state:
+        try:
+            unescaped = bytes(m_state.group(1), "utf-8").decode("unicode_escape")
+            _walk_zomato_json(json.loads(unescaped), dishes, seen)
+            if dishes:
+                return dishes
+        except Exception:
+            pass
+
+    # 3. Fallback HTML <h3>Dish Name</h3> ... ₹Price blocks
     for m in re.finditer(r"<h3[^>]*>(.*?)</h3>(.{0,650})", text, flags=re.S | re.I):
         raw_name = re.sub(r"<[^>]+>", " ", m.group(1))
         name = clean_name(raw_name)
@@ -542,6 +577,7 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str):
                 all_dishes = _extract_zomato_menu_from_html_or_json(raw_html) if raw_html else []
 
             if all_dishes:
+                print(f"Zomato parsed {len(all_dishes)} dishes from {store_url}")
                 matches = [
                     {**it, "score": dish_relevance_score(it["name"], dish)}
                     for it in all_dishes
