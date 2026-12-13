@@ -7,6 +7,37 @@
     <link rel="manifest" href="/static/manifest.json">
     <title>FOOD COMPARE</title>
     <link rel="stylesheet" href="/static/style.css">
+    <style>
+        .coupon-strip {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+            margin: 10px 0 12px;
+        }
+        .coupon-tag {
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.3px;
+            padding: 4px 8px;
+            border-radius: 6px;
+            border: 1px dashed currentColor;
+            background: transparent;
+            color: inherit;
+            opacity: 0.8;
+            cursor: pointer;
+            transition: opacity 0.15s, transform 0.1s;
+        }
+        .coupon-tag:hover {
+            opacity: 1;
+            transform: translateY(-1px);
+        }
+        .coupon-label {
+            font-size: 11px;
+            opacity: 0.6;
+            margin-right: 2px;
+        }
+    </style>
 </head>
 <body>
     <header class="navbar">
@@ -50,7 +81,7 @@
                 <div class="field ac-wrap">
                     <label for="locationInput">Delivery Area</label>
                     <div class="city-wrap">
-                        <input type="text" id="locationInput" placeholder="Area, city, or pincode" autocomplete="off" required>
+                        <input type="text" id="locationInput" placeholder="Any Indian area, city, or pincode" autocomplete="off" required>
                         <button type="button" id="gpsBtn" class="gps-btn" title="Detect current delivery area" aria-label="Detect current location">
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
@@ -194,6 +225,11 @@
             Zomato: "com.application.zomato"
         };
 
+        const APP_COUPONS = {
+            Swiggy: ["SWIGGYIT", "TRYNEW"],
+            Zomato: ["TRYNEW", "WELCOME50"]
+        };
+
         const els = {
             form: document.getElementById("searchForm"),
             dish: document.getElementById("dishInput"),
@@ -253,7 +289,6 @@
         renderRecentSearches();
         renderCartUI();
 
-        // Warm up Render backend silently on page load
         if (API_BASE) {
             fetch(`${API_BASE}/api/health`).catch(() => {});
         }
@@ -318,14 +353,14 @@
                             </span>
                             <span class="ac-text">
                                 <span class="ac-main">Detect current location</span>
-                                <span class="ac-sub">Use GPS for nearby serviceable outlets</span>
+                                <span class="ac-sub">Use GPS for exact nearby outlets</span>
                             </span>
                         </button>
                     `;
                 }
 
                 if (loadingState) {
-                    html += `<div class="ac-loading">Searching serviceable hubs...</div>`;
+                    html += `<div class="ac-loading">Searching all Indian areas &amp; pincodes...</div>`;
                 } else if (items.length) {
                     html += items.map((item, idx) => {
                         const main = isLocation ? item.label : item.name;
@@ -344,7 +379,7 @@
                         `;
                     }).join("");
                 } else if (isLocation) {
-                    html += `<div class="ac-loading">Not a Swiggy/Zomato hub. Press Compare to check direct brand delivery.</div>`;
+                    html += `<div class="ac-loading">No match yet — type full area name or 6-digit pincode.</div>`;
                 } else {
                     menu.classList.add("hidden");
                     return;
@@ -486,23 +521,35 @@
                 },
                 () => {
                     els.gpsBtn.classList.remove("active");
-                    showToast("Location permission denied. Choose an area from the dropdown.");
+                    showToast("Location permission denied. Type your area or pincode.");
                 }
             );
         }
 
         els.gpsBtn.addEventListener("click", detectGPSLocation);
 
-        // ---------- SMART DEEP LINK ----------
+        // ---------- SMART MOBILE DEEP LINK ----------
         function buildSmartHref(appName, webUrl) {
+            const cleanWeb = (webUrl || "").split("#")[0];
             const isAndroid = /Android/i.test(navigator.userAgent);
             const pkg = APP_PACKAGES[appName];
-            if (isAndroid && pkg && webUrl.startsWith("https://")) {
-                const withoutScheme = webUrl.replace(/^https?:\/\//, "");
-                const fallback = encodeURIComponent(webUrl);
+            if (isAndroid && pkg && cleanWeb.startsWith("https://")) {
+                const withoutScheme = cleanWeb.replace(/^https?:\/\//, "");
+                const fallback = encodeURIComponent(cleanWeb);
                 return `intent://${withoutScheme}#Intent;scheme=https;package=${pkg};S.browser_fallback_url=${fallback};end`;
             }
             return webUrl;
+        }
+
+        function renderCouponChips(appName) {
+            const codes = APP_COUPONS[appName] || [];
+            if (!codes.length) return "";
+            return `
+                <div class="coupon-strip">
+                    <span class="coupon-label">Coupons:</span>
+                    ${codes.map(code => `<button type="button" class="coupon-tag" data-copy-coupon="${code}" title="Click to copy coupon">${code}</button>`).join("")}
+                </div>
+            `;
         }
 
         function getDotClass(appName) {
@@ -523,11 +570,11 @@
         });
 
         let toastTimer = null;
-        function showToast(msg) {
+        function showToast(msg, duration = 3000) {
             els.toast.textContent = msg;
             els.toast.classList.remove("hidden");
             clearTimeout(toastTimer);
-            toastTimer = setTimeout(() => els.toast.classList.add("hidden"), 2800);
+            toastTimer = setTimeout(() => els.toast.classList.add("hidden"), duration);
         }
 
         // ---------- QUICK & RECENT ----------
@@ -632,8 +679,8 @@
             await copyText(lines.join("\n"), "Price summary copied.");
         });
 
-        async function copyText(text, successMsg) {
-            try { await navigator.clipboard.writeText(text); if (successMsg) showToast(successMsg); } catch {}
+        async function copyText(text, successMsg, duration = 3000) {
+            try { await navigator.clipboard.writeText(text); if (successMsg) showToast(successMsg, duration); } catch {}
         }
 
         // ---------- CART ----------
@@ -771,6 +818,7 @@
                         <div><span>GST (5%)</span><span>₹${bills.swiggy.gst}</span></div>
                         ${bills.swiggy.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${bills.swiggy.coupon}</span></div>` : ''}
                     </div>
+                    ${renderCouponChips("Swiggy")}
                     <a href="${buildSmartHref('Swiggy', state.cart[0]?.swiggyUrl || 'https://www.swiggy.com/')}" target="_blank" rel="noopener" class="${swiggyWins ? 'cta-btn' : 'secondary-btn'}">Order on Swiggy</a>
                 </div>
                 <div class="battle-card ${!swiggyWins ? 'winner-battle' : ''}">
@@ -783,6 +831,7 @@
                         <div><span>GST (5%)</span><span>₹${bills.zomato.gst}</span></div>
                         ${bills.zomato.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${bills.zomato.coupon}</span></div>` : ''}
                     </div>
+                    ${renderCouponChips("Zomato")}
                     <a href="${buildSmartHref('Zomato', state.cart[0]?.zomatoUrl || 'https://www.zomato.com/')}" target="_blank" rel="noopener" class="${!swiggyWins ? 'cta-btn' : 'secondary-btn'}">Order on Zomato</a>
                 </div>
             `;
@@ -986,6 +1035,7 @@
                                 <div><span>GST (5%)</span><span>₹${item.active_gst}</span></div>
                                 ${item.coupon_discount > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${item.coupon_discount}</span></div>` : ''}
                             </div>
+                            ${renderCouponChips(item.app)}
                             <div class="card-cta-group card-btn-row">
                                 <button type="button" class="add-cart-btn card-cart-btn" data-battle-app="${appName}">+ Cart</button>
                                 <a href="${buildSmartHref(item.app, item.url)}" target="_blank" rel="noopener"
@@ -1031,6 +1081,7 @@
                             <div><span>GST (5%)</span><span>₹${best.active_gst}</span></div>
                             ${best.coupon_discount > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${best.coupon_discount}</span></div>` : ''}
                         </div>
+                        ${renderCouponChips(best.app)}
                         <div class="winner-btn-row">
                             <button type="button" id="winnerCartBtn" class="add-cart-btn card-cart-btn">+ Cart</button>
                             <a href="${buildSmartHref(best.app, best.url)}" target="_blank" rel="noopener"
@@ -1120,11 +1171,18 @@
         }
 
         document.addEventListener("click", (e) => {
+            const couponBtn = e.target.closest("[data-copy-coupon]");
+            if (couponBtn) {
+                const code = couponBtn.dataset.copyCoupon;
+                copyText(code, `Coupon "${code}" copied! Apply at checkout 🎟️`, 3000);
+                return;
+            }
+
             const link = e.target.closest(".order-link");
             if (!link) return;
             const cleanDish = link.dataset.orderDish.replace(/\s*\(Menu Est\.\)/i, "").trim();
             if (link.dataset.orderApp === "Zomato") {
-                copyText(cleanDish, `Opening Zomato. "${cleanDish}" highlighted & copied.`);
+                copyText(cleanDish, `Dish copied! Zomato pe Search dabao & Paste karo 📋`, 4500);
             }
         });
     </script>
