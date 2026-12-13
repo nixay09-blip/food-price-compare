@@ -1,4 +1,5 @@
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -15,10 +16,21 @@ from scraper import fetch_all_prices
 from matcher import calculate_best_deal
 
 app = FastAPI(title="Food Compare")
-app.mount("/static", StaticFiles(directory="static"), name="static")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+if os.path.isdir("static"):
+    app.mount("/static", StaticFiles(directory="static"), name="static")
 
 CACHE = {}
 CACHE_TTL = 300
+SCRAPE_LOCK = asyncio.Lock()
 
 POPULAR_DISHES = [
     {"name": "Crispy Veg Burger", "tag": "Burger"},
@@ -325,12 +337,21 @@ def get_direct_options(dish: str, brand: str, location: str):
 
     return options[:3]
 
+def _prune_cache(now: float):
+    expired = [k for k, (ts, _) in CACHE.items() if now - ts >= CACHE_TTL]
+    for k in expired:
+        CACHE.pop(k, None)
+
 @app.get("/")
 async def home():
     html_path = os.path.join("static", "index.html")
     if not os.path.exists(html_path):
-        return {"message": "static/index.html nahi mili bro!"}
+        return {"message": "Food Compare API is running."}
     return FileResponse(html_path)
+
+@app.get("/api/health")
+async def health():
+    return {"status": "ok", "cache_entries": len(CACHE)}
 
 @app.get("/api/suggest/location")
 async def suggest_location(q: str = Query("", max_length=100)):
@@ -407,43 +428,52 @@ async def compare_prices(request: SearchRequest):
     coord_key = f"{round(use_lat, 3)},{round(use_lng, 3)}"
     cache_key = f"{dish.lower()}|{brand.lower()}|{area.lower()}|{coord_key}"
     now = time.time()
+    _prune_cache(now)
 
     if not request.force_refresh and cache_key in CACHE:
         cached_time, cached_data = CACHE[cache_key]
         if now - cached_time < CACHE_TTL:
             return {**cached_data, "from_cache": True}
 
-    try:
-        raw_results = await fetch_all_prices(dish, location, brand, use_lat, use_lng, area)
-        matched = calculate_best_deal(raw_results, target_brand=brand)
+    async with SCRAPE_LOCK:
+        # Re-check cache after waiting on lock in case another identical request just finished
+        now = time.time()
+        if not request.force_refresh and cache_key in CACHE:
+            cached_time, cached_data = CACHE[cache_key]
+            if now - cached_time < CACHE_TTL:
+                return {**cached_data, "from_cache": True}
 
-        if not matched["all_options"]:
-            return {
-                "status": "not_serviceable",
+        try:
+            raw_results = await fetch_all_prices(dish, location, brand, use_lat, use_lng, area)
+            matched = calculate_best_deal(raw_results, target_brand=brand)
+
+            if not matched["all_options"]:
+                return {
+                    "status": "not_serviceable",
+                    "dish": dish,
+                    "brand": brand,
+                    "location": location,
+                    "area": area,
+                    "message": f"Swiggy and Zomato delivery is not available in {area} right now.",
+                    "direct_options": direct_options,
+                }
+
+            response_payload = {
+                "status": "success",
                 "dish": dish,
                 "brand": brand,
                 "location": location,
                 "area": area,
-                "message": f"Swiggy and Zomato delivery is not available in {area} right now.",
+                "best_overall": matched["best_overall"],
+                "target_brand_options": matched["target_brand_options"],
+                "same_brand_groups": matched["same_brand_groups"],
+                "other_options": matched["other_options"],
                 "direct_options": direct_options,
+                "from_cache": False,
             }
 
-        response_payload = {
-            "status": "success",
-            "dish": dish,
-            "brand": brand,
-            "location": location,
-            "area": area,
-            "best_overall": matched["best_overall"],
-            "target_brand_options": matched["target_brand_options"],
-            "same_brand_groups": matched["same_brand_groups"],
-            "other_options": matched["other_options"],
-            "direct_options": direct_options,
-            "from_cache": False,
-        }
+            CACHE[cache_key] = (now, response_payload)
+            return response_payload
 
-        CACHE[cache_key] = (now, response_payload)
-        return response_payload
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Comparison failed: {str(e)}")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Comparison failed: {str(e)}")
