@@ -1,13 +1,16 @@
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    DISPLAY=:99
 
 # Install Google Chrome, Xvfb, xauth, and required system libraries
 RUN apt-get update && apt-get install -y --no-install-recommends \
     wget \
     gnupg \
     ca-certificates \
+    procps \
+    dbus-x11 \
     xvfb \
     xauth \
     libnss3 \
@@ -20,6 +23,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxdamage1 \
     libxfixes3 \
     libxrandr2 \
+    libxss1 \
+    libxtst6 \
     libgbm1 \
     libasound2 \
     libpango-1.0-0 \
@@ -44,4 +49,4 @@ RUN mkdir -p /app/chrome_profile
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "xvfb-run --auto-servernum --server-args='-screen 0 1280x800x24' uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "rm -f /app/chrome_profile/Singleton* && xvfb-run --auto-servernum --server-args='-screen 0 1280x800x24' uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
