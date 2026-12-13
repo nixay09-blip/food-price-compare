@@ -101,6 +101,7 @@ POPULAR_BRANDS = [
 
 SERVICEABLE_HUBS = [
     {"label": "CSMT (Fort)", "sublabel": "Mumbai, Maharashtra · 400001", "city": "Mumbai", "pin": "400001", "kw": "csmt fort churchgate marine lines", "lat": 18.9398, "lng": 72.8355},
+    {"label": "Girgaon Chowpatty", "sublabel": "Mumbai, Maharashtra · 400004", "city": "Mumbai", "pin": "400004", "kw": "girgaon girgaum chowpatty charni road opera house", "lat": 18.9543, "lng": 72.8127},
     {"label": "Colaba", "sublabel": "Mumbai, Maharashtra · 400005", "city": "Mumbai", "pin": "400005", "kw": "colaba cuffe parade", "lat": 18.9067, "lng": 72.8147},
     {"label": "Lower Parel", "sublabel": "Mumbai, Maharashtra · 400013", "city": "Mumbai", "pin": "400013", "kw": "lower parel worli prabhadevi", "lat": 18.9977, "lng": 72.8376},
     {"label": "Dadar West", "sublabel": "Mumbai, Maharashtra · 400028", "city": "Mumbai", "pin": "400028", "kw": "dadar matunga mahim", "lat": 19.0178, "lng": 72.8478},
@@ -178,7 +179,8 @@ def _geocode_any_indian_place_sync(query: str):
     ql = q.lower()
 
     for hub in SERVICEABLE_HUBS:
-        if ql == hub["label"].lower() or ql == hub["city"].lower() or ql == hub["pin"]:
+        haystack = f"{hub['label']} {hub['city']} {hub['pin']} {hub['kw']}".lower()
+        if ql == hub["label"].lower() or ql == hub["city"].lower() or ql == hub["pin"] or (len(ql) >= 4 and ql in haystack):
             return {"lat": hub["lat"], "lng": hub["lng"], "city": hub["city"]}
 
     try:
@@ -191,17 +193,32 @@ def _geocode_any_indian_place_sync(query: str):
                 continue
             coords = feat.get("geometry", {}).get("coordinates", [])
             if len(coords) >= 2:
-                city = _clean_admin_name(props.get("city") or props.get("town") or props.get("name") or q)
+                city = _clean_admin_name(
+                    props.get("city")
+                    or props.get("town")
+                    or props.get("county")
+                    or props.get("district")
+                    or props.get("name")
+                    or q
+                )
                 return {"lat": round(float(coords[1]), 5), "lng": round(float(coords[0]), 5), "city": city}
     except Exception as e:
         print("Geocode Photon error:", e)
 
     try:
         encoded = urllib.parse.quote(q)
-        nom_url = f"https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&limit=2&q={encoded}"
+        nom_url = f"https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&addressdetails=1&limit=2&q={encoded}"
         data = _http_get_json(nom_url, timeout=4)
         if data:
-            return {"lat": round(float(data[0]["lat"]), 5), "lng": round(float(data[0]["lon"]), 5), "city": q}
+            addr = data[0].get("address", {})
+            city = _clean_admin_name(
+                addr.get("city")
+                or addr.get("town")
+                or addr.get("state_district")
+                or addr.get("county")
+                or q
+            )
+            return {"lat": round(float(data[0]["lat"]), 5), "lng": round(float(data[0]["lon"]), 5), "city": city}
     except Exception as e:
         print("Geocode Nominatim error:", e)
 
@@ -404,12 +421,13 @@ async def compare_prices(request: SearchRequest):
         raise HTTPException(status_code=400, detail="Dish and delivery area are required.")
 
     use_lat, use_lng = request.lat, request.lng
-    if use_lat is None or use_lng is None:
+    if use_lat is None or use_lng is None or location.lower() == area.lower():
         geo = await asyncio.to_thread(_geocode_any_indian_place_sync, area)
         if geo:
-            use_lat = geo["lat"]
-            use_lng = geo["lng"]
-            if location.isdigit() and geo.get("city"):
+            if use_lat is None or use_lng is None:
+                use_lat = geo["lat"]
+                use_lng = geo["lng"]
+            if geo.get("city"):
                 location = geo["city"]
 
     direct_options = get_direct_options(dish, brand, location)
@@ -436,7 +454,6 @@ async def compare_prices(request: SearchRequest):
             return {**cached_data, "from_cache": True}
 
     async with SCRAPE_LOCK:
-        # Re-check cache after waiting on lock in case another identical request just finished
         now = time.time()
         if not request.force_refresh and cache_key in CACHE:
             cached_time, cached_data = CACHE[cache_key]
