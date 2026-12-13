@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import http.cookiejar
 import json
 import math
@@ -202,6 +203,15 @@ def _make_opener(extra_cookies: dict = None):
                 cj.set_cookie(cookie)
     return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
 
+def _read_resp_text(resp) -> str:
+    raw_bytes = resp.read()
+    if resp.headers.get("Content-Encoding", "").lower() == "gzip" or raw_bytes[:2] == b"\x1f\x8b":
+        try:
+            raw_bytes = gzip.decompress(raw_bytes)
+        except Exception:
+            pass
+    return raw_bytes.decode("utf-8", errors="ignore")
+
 # ---------------- 1. SWIGGY HTTP ENGINE ----------------
 def is_swiggy_unserviceable(data: dict) -> bool:
     if not isinstance(data, dict):
@@ -360,13 +370,14 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
             headers={
                 "User-Agent": BROWSER_UA,
                 "Accept": "application/json, text/plain, */*",
+                "Accept-Encoding": "gzip",
                 "Referer": "https://www.swiggy.com/search",
                 "x-requested-with": "XMLHttpRequest",
             },
         )
         try:
-            with opener.open(req, timeout=8) as resp:
-                raw = resp.read().decode("utf-8", errors="ignore")
+            with opener.open(req, timeout=7) as resp:
+                raw = _read_resp_text(resp)
                 if raw.strip().startswith("{"):
                     return json.loads(raw)
         except Exception as e:
@@ -395,8 +406,27 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
 
     return results
 
-# ---------------- 2. ZOMATO HTTP + DISCOVERY ENGINE ----------------
-def _discover_zomato_store_urls_sync(brand: str, area: str, city: str) -> list:
+# ---------------- 2. ZOMATO DIRECT WEBROUTES + BING DISCOVERY ----------------
+def _collect_zomato_urls_from_json(obj, brand_parts, found):
+    if isinstance(obj, dict):
+        for k in ("orderUrl", "resUrl", "url", "clickUrl", "pageUrl"):
+            val = obj.get(k)
+            if isinstance(val, str) and "/" in val:
+                low = val.lower()
+                if all(p in low for p in brand_parts) and "/delivery" not in low and "/restaurants" not in low:
+                    clean = val if val.startswith("http") else f"https://www.zomato.com{val}"
+                    clean = clean.split("?")[0].split("#")[0].rstrip("/")
+                    clean = re.sub(r"/(info|book|menu|reviews|photos|order)$", "", clean) + "/order"
+                    if clean not in found:
+                        found.append(clean)
+        for v in obj.values():
+            _collect_zomato_urls_from_json(v, brand_parts, found)
+    elif isinstance(obj, list):
+        for it in obj:
+            _collect_zomato_urls_from_json(it, brand_parts, found)
+
+def _discover_zomato_store_urls_bing(brand: str, area: str, city: str) -> list:
+    """Fast Bing search fallback for exact Zomato restaurant /order URL (works cleanly on Render IPs)."""
     city_slug = re.sub(r"[^a-z0-9]+", "-", (city or "").lower().strip()).strip("-")
     brand_words = [w for w in re.sub(r"[^a-z0-9\s]", "", brand.lower()).split() if len(w) > 1]
     area_words = [w for w in re.sub(r"[^a-z0-9\s]", "", area.lower()).split() if len(w) > 2]
@@ -408,10 +438,18 @@ def _discover_zomato_store_urls_sync(brand: str, area: str, city: str) -> list:
     found = []
     for q in queries:
         try:
-            url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(q)}"
-            req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA, "Accept": "text/html"})
-            with urllib.request.urlopen(req, timeout=7) as resp:
-                html_text = resp.read().decode("utf-8", errors="ignore")
+            url = f"https://www.bing.com/search?q={urllib.parse.quote(q)}&count=8"
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": BROWSER_UA,
+                    "Accept": "text/html,application/xhtml+xml",
+                    "Accept-Encoding": "gzip",
+                    "Accept-Language": "en-IN,en;q=0.9",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                html_text = _read_resp_text(resp)
 
             matches = re.findall(
                 r"https?://(?:www\.)?zomato\.com/([a-z0-9\-]+/[a-z0-9\-]+)(?:/(?:order|info|menu))?",
@@ -435,22 +473,22 @@ def _discover_zomato_store_urls_sync(brand: str, area: str, city: str) -> list:
                 found.extend([u for _, u in scored[:3]])
                 break
         except Exception as e:
-            print("Zomato store discovery warning:", e)
+            print("Zomato Bing discovery warning:", e)
     return found
 
 def _extract_zomato_menu_from_html_or_json(text: str) -> list:
     dishes = []
     seen = set()
 
-    # 1. Try JSON-LD / embedded JSON dish objects ("name":"...","price":...)
-    for m in re.finditer(r'"name"\s*:\s*"([^"]{3,85})"\s*,\s*"[^"]*"\s*:\s*[^,]+,\s*"(?:price|min_price|default_price)"\s*:\s*(\d+(?:\.\d+)?)', text):
+    # 1. JSON dish objects inside Zomato getPage / __PRELOADED_STATE__
+    for m in re.finditer(r'"name"\s*:\s*"([^"]{3,85})"\s*,\s*"[^"]*"\s*:\s*[^,]+,\s*"(?:price|min_price|default_price|display_price)"\s*:\s*"?(?:₹\s*)?(\d+(?:\.\d+)?)"?', text):
         name = clean_name(m.group(1))
         price = float(m.group(2))
         if 25 <= price <= 2500 and name not in seen:
             seen.add(name)
             dishes.append({"name": name, "price": price})
 
-    # 2. Try HTML <h3>Dish Name</h3> ... ₹Price blocks
+    # 2. HTML <h3>Dish Name</h3> ... ₹Price blocks
     for m in re.finditer(r"<h3[^>]*>(.*?)</h3>(.{0,600})", text, flags=re.S | re.I):
         raw_name = re.sub(r"<[^>]+>", " ", m.group(1))
         name = clean_name(raw_name)
@@ -470,34 +508,68 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str):
     items = []
     opener = _make_opener()
     city_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
+    city_id = ZOMATO_CITY_IDS.get(city_slug)
     area_tokens = [w for w in re.sub(r"[^a-z0-9\s]", "", f"{area} {location}".lower()).split() if len(w) > 2]
 
-    def z_get(url: str) -> str:
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": BROWSER_UA,
-                "Accept": "text/html,application/json,*/*",
-                "Accept-Language": "en-IN,en;q=0.9",
-                "Referer": "https://www.zomato.com/",
-            },
-        )
+    def z_get(url: str, is_api: bool = False) -> str:
+        headers = {
+            "User-Agent": BROWSER_UA,
+            "Accept": "application/json, text/plain, */*" if is_api else "text/html,application/xhtml+xml,*/*",
+            "Accept-Encoding": "gzip",
+            "Accept-Language": "en-IN,en;q=0.9",
+            "Referer": f"https://www.zomato.com/{city_slug}/delivery" if city_slug else "https://www.zomato.com/",
+        }
+        if is_api:
+            headers["x-requested-with"] = "XMLHttpRequest"
+        req = urllib.request.Request(url, headers=headers)
         try:
-            with opener.open(req, timeout=8) as resp:
-                return resp.read().decode("utf-8", errors="ignore")
+            with opener.open(req, timeout=6) as resp:
+                return _read_resp_text(resp)
         except Exception as e:
-            print(f"Zomato HTTP warning ({url[:60]}):", e)
+            print(f"Zomato HTTP warning ({url[:65]}):", e)
             return ""
 
+    # Warm session cookie on Zomato city page
+    if city_slug:
+        z_get(f"https://www.zomato.com/{city_slug}/delivery")
+
     if brand:
-        store_urls = _discover_zomato_store_urls_sync(brand, area, location)
+        brand_parts = [w for w in re.sub(r"[^a-z0-9\s]", "", brand.lower()).split() if len(w) > 1]
+        core_parts = [w for w in brand_parts if w not in GENERIC_FOOD_WORDS] or brand_parts[:1]
+        store_urls = []
+
+        # Step A: Zomato's own autoSuggest API
+        for sq in [f"{brand} {area}", brand]:
+            params = f"q={urllib.parse.quote(sq)}"
+            if city_id:
+                params += f"&cityId={city_id}&entityType=city&entityId={city_id}"
+            raw_sug = z_get(f"https://www.zomato.com/webroutes/search/autoSuggest?{params}", is_api=True)
+            if raw_sug and raw_sug.strip().startswith("{"):
+                try:
+                    sug_json = json.loads(raw_sug)
+                    _collect_zomato_urls_from_json(sug_json, brand_parts, store_urls)
+                    if not store_urls:
+                        _collect_zomato_urls_from_json(sug_json, core_parts, store_urls)
+                except Exception:
+                    pass
+            if store_urls:
+                break
+
+        # Step B: Bing search discovery if autoSuggest returned empty
+        if not store_urls:
+            store_urls = _discover_zomato_store_urls_bing(brand, area, location)
+
+        # Prioritize store URL matching local area tokens (e.g. charni-road / girgaon)
+        if store_urls:
+            store_urls.sort(key=lambda u: -sum(1 for tok in area_tokens if tok in u.lower()))
+
         for store_url in store_urls[:2]:
             order_path = store_url.replace("https://www.zomato.com", "")
-            raw_json = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(order_path)}")
+            raw_json = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(order_path)}", is_api=True)
             all_dishes = _extract_zomato_menu_from_html_or_json(raw_json) if raw_json else []
 
             if not all_dishes:
-                raw_html = z_get(store_url)
+                raw_html = z_get(store_url, is_api=False)
                 all_dishes = _extract_zomato_menu_from_html_or_json(raw_html) if raw_html else []
 
             if all_dishes:
@@ -525,48 +597,37 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str):
                     })
                     break
 
-    # General Zomato discovery if no brand or not exclusive
+    # General Zomato discovery when no brand specified (or non-exclusive dish)
     if not get_exclusive_owner(dish) and not items and city_slug in ZOMATO_CITY_IDS:
         main_cat = get_main_category(dish)
-        q = f'site:zomato.com/{city_slug} "{main_cat}" "{area}"'
-        try:
-            ddg = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(q)}"
-            req = urllib.request.Request(ddg, headers={"User-Agent": BROWSER_UA, "Accept": "text/html"})
-            with urllib.request.urlopen(req, timeout=7) as resp:
-                html_text = resp.read().decode("utf-8", errors="ignore")
-            links = re.findall(r"https?://(?:www\.)?zomato\.com/([a-z0-9\-]+/[a-z0-9\-]+)", html_text, flags=re.I)
-            seen_rest = set()
-            for path in links:
-                low = path.lower()
-                if any(b in low for b in ["/delivery", "/restaurants"]) or not low.startswith(f"{city_slug}/"):
-                    continue
-                slug_part = path.split("/")[1]
-                rest_title = clean_name(re.sub(r"-\d+$", "", slug_part).replace("-", " ").title())
-                if rest_title.lower() in seen_rest:
-                    continue
-                seen_rest.add(rest_title.lower())
-                store_url = f"https://www.zomato.com/{path}/order"
-                raw_html = z_get(store_url)
-                dishes_found = _extract_zomato_menu_from_html_or_json(raw_html)
-                matches = [d for d in dishes_found if dish_relevance_score(d["name"], dish) > 0]
-                if matches:
-                    matches.sort(key=lambda x: x["price"])
-                    best = matches[0]
-                    items.append({
-                        "app": "Zomato",
-                        "restaurant": rest_title,
-                        "dish_name": best["name"],
-                        "base_price": best["price"],
-                        "delivery_fee": 40,
-                        "packaging_fee": 20,
-                        "platform_fee": 10,
-                        "discount": 0,
-                        "url": build_zomato_order_url(store_url, best["name"]),
-                    })
-                if len(items) >= 4:
-                    break
-        except Exception as e:
-            print("Zomato general discovery warning:", e)
+        store_urls = _discover_zomato_store_urls_bing(main_cat, area, location)
+        seen_rest = set()
+        for store_url in store_urls[:3]:
+            slug_part = store_url.replace("https://www.zomato.com/", "").split("/")[1]
+            rest_title = clean_name(re.sub(r"-\d+$", "", slug_part).replace("-", " ").title())
+            if rest_title.lower() in seen_rest:
+                continue
+            seen_rest.add(rest_title.lower())
+            order_path = store_url.replace("https://www.zomato.com", "")
+            raw_data = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(order_path)}", is_api=True)
+            if not raw_data:
+                raw_data = z_get(store_url, is_api=False)
+            dishes_found = _extract_zomato_menu_from_html_or_json(raw_data) if raw_data else []
+            matches = [d for d in dishes_found if dish_relevance_score(d["name"], dish) > 0]
+            if matches:
+                matches.sort(key=lambda x: x["price"])
+                best = matches[0]
+                items.append({
+                    "app": "Zomato",
+                    "restaurant": rest_title,
+                    "dish_name": best["name"],
+                    "base_price": best["price"],
+                    "delivery_fee": 40,
+                    "packaging_fee": 20,
+                    "platform_fee": 10,
+                    "discount": 0,
+                    "url": build_zomato_order_url(store_url, best["name"]),
+                })
 
     return items
 
