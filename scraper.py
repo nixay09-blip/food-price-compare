@@ -6,6 +6,7 @@ import random
 import re
 import sys
 import urllib.parse
+import urllib.request
 import nodriver as uc
 
 ZOMATO_CITY_IDS = {
@@ -92,7 +93,9 @@ def clean_highlight_phrase(dish_name: str) -> str:
     return t
 
 def append_text_highlight(url: str, dish_name: str) -> str:
-    phrase = clean_highlight_phrase(dish_name)
+    # Use exact dish name first (without stripping parentheses) so browser text-fragment matches exact H3
+    exact = re.sub(r"\s+", " ", (dish_name or "")).strip().rstrip(".,- ")
+    phrase = exact or clean_highlight_phrase(dish_name)
     if not phrase or not url:
         return url
     base = url.split("#")[0]
@@ -205,11 +208,11 @@ def build_swiggy_direct_url(rest_info: dict, dish_name: str, raw_city_slug: str)
         if f"rest{rest_id}" not in rest_slug:
             rest_slug = f"{rest_slug}-rest{rest_id}"
         base_url = f"https://www.swiggy.com/city/{city_s}/{rest_slug}?query={q}"
-        return append_text_highlight(base_url, clean_dish)
+        return append_text_highlight(base_url, dish_name)
 
     rest_name = rest_info.get("name", "")
     fallback = f"https://www.swiggy.com/search?query={urllib.parse.quote_plus(f'{rest_name} {clean_dish}'.strip())}"
-    return append_text_highlight(fallback, clean_dish)
+    return append_text_highlight(fallback, dish_name)
 
 def extract_swiggy_candidates(obj, candidates, raw_city_slug: str, user_lat=None, user_lng=None, current_rest=None):
     if isinstance(obj, dict):
@@ -362,12 +365,55 @@ async def _fetch_swiggy_api(browser, page, lat, lng, query):
                 return json.loads(raw)
         except Exception as e:
             print(f"Swiggy retry {attempt + 1} ({query}):", e)
-        await asyncio.sleep(1.8)
+        await asyncio.sleep(1.5)
     return None
 
 # ---------------- 2. ZOMATO ----------------
+def _discover_zomato_store_url_sync(brand: str, area: str, city: str) -> str:
+    """Fallback web discovery for exact Zomato restaurant /order URL in the user's area."""
+    city_slug = re.sub(r"[^a-z0-9]+", "-", (city or "").lower().strip()).strip("-")
+    brand_slug_words = [w for w in re.sub(r"[^a-z0-9\s]", "", brand.lower()).split() if len(w) > 1]
+    area_words = [w for w in re.sub(r"[^a-z0-9\s]", "", area.lower()).split() if len(w) > 2]
+
+    queries = [
+        f'site:zomato.com/{city_slug} "{brand}" "{area}"',
+        f'site:zomato.com/{city_slug} "{brand}" {city}',
+    ]
+    for q in queries:
+        try:
+            url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(q)}"
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+                    "Accept": "text/html",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                html_text = resp.read().decode("utf-8", errors="ignore")
+
+            matches = re.findall(r"https?://(?:www\.)?zomato\.com/([a-z0-9\-]+/[a-z0-9\-]+)(?:/(?:order|info|menu))?", html_text, flags=re.I)
+            candidates = []
+            for path in matches:
+                low = path.lower()
+                if any(bad in low for bad in ["/delivery", "/restaurants", "/ncr/"]):
+                    continue
+                if city_slug and not low.startswith(f"{city_slug}/"):
+                    continue
+                if all(bw in low for bw in brand_slug_words[:2]):
+                    score = sum(1 for aw in area_words if aw in low)
+                    candidates.append((score, f"https://www.zomato.com/{path}/order"))
+
+            if candidates:
+                candidates.sort(key=lambda x: -x[0])
+                return candidates[0][1]
+        except Exception as e:
+            print("Zomato URL discovery fallback warning:", e)
+    return ""
+
 async def _resolve_zomato_location(page, area: str, location: str):
     area_tokens = [w for w in re.sub(r"[^a-z0-9\s]", "", f"{area} {location}".lower()).split() if len(w) > 2]
+    city_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
 
     for query in [area, location]:
         if not query:
@@ -424,6 +470,17 @@ async def _resolve_zomato_location(page, area: str, location: str):
         except Exception as e:
             print(f"Zomato location check ({query}):", e)
 
+    # Fallback if location/search API was blocked on datacenter IP but city is known
+    if city_slug in ZOMATO_CITY_IDS:
+        cid = ZOMATO_CITY_IDS[city_slug]
+        return {
+            "city_id": cid,
+            "entity_id": cid,
+            "entity_type": "city",
+            "delivery_url": f"https://www.zomato.com/{city_slug}/delivery",
+            "area_tokens": area_tokens,
+        }
+
     print(f"Zomato not serviceable in '{area}'")
     return None
 
@@ -463,7 +520,7 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
     items = []
     try:
         await page.get("https://www.zomato.com/")
-        await page.sleep(2.2)
+        await page.sleep(2.0)
 
         loc_ctx = await _resolve_zomato_location(page, area, location)
         if not loc_ctx:
@@ -483,7 +540,7 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
             core_parts = [w for w in brand_parts if w not in GENERIC_FOOD_WORDS] or brand_parts[:1]
             found_urls = []
 
-            for sq in [brand, f"{brand} {location}"]:
+            for sq in [f"{brand} {area}", brand, f"{brand} {location}"]:
                 params = f"q={urllib.parse.quote(sq)}"
                 if city_id:
                     params += f"&cityId={city_id}&entityType={entity_type}&entityId={entity_id}"
@@ -510,6 +567,12 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
                 local_matches = [u for u in found_urls if any(tok in u.lower() for tok in area_tokens)]
                 chosen_url = local_matches[0] if local_matches else found_urls[0]
 
+            # Backup: Web search discovery for local Zomato store URL (e.g. /mumbai/dominos-pizza-1-charni-road/order)
+            if not chosen_url:
+                discovered = await asyncio.to_thread(_discover_zomato_store_url_sync, brand, area, location)
+                if discovered:
+                    chosen_url = discovered
+
             if chosen_url:
                 raw_url = chosen_url.replace("https://www.zomato.com", "").split("?")[0].rstrip("/")
                 raw_url = re.sub(r"/(book|info|menu|reviews|photos|order)$", "", raw_url)
@@ -533,17 +596,29 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
 
                 if not all_dishes:
                     await page.get(full_order_url)
-                    await page.sleep(2.8)
+                    await page.sleep(2.5)
+                    for _ in range(3):
+                        await page.evaluate("window.scrollBy(0, 1400)")
+                        await page.sleep(0.5)
+
                     raw_dom = await page.evaluate("""
                     (() => {
                         const out = [];
-                        for (const h of document.querySelectorAll('h4, h3')) {
+                        const seen = new Set();
+                        for (const h of document.querySelectorAll('h3, h4')) {
                             const name = (h.innerText || "").trim();
-                            if (!name || name.length > 85) continue;
+                            if (!name || name.length < 3 || name.length > 90 || seen.has(name)) continue;
                             let box = h.parentElement;
                             for (let i = 0; i < 4 && box; i++) {
-                                const m = (box.innerText || "").match(/₹\\s?(\\d+)(?!\\s*(?:off|cashback|save|discount))/i);
-                                if (m) { out.push({ name, price: parseInt(m[1], 10) }); break; }
+                                const m = (box.innerText || "").match(/₹\\s?(\\d+(?:\\.\\d+)?)(?!\\s*(?:off|cashback|save|discount))/i);
+                                if (m) {
+                                    const p = parseFloat(m[1]);
+                                    if (p >= 25 && p <= 2500) {
+                                        seen.add(name);
+                                        out.push({ name, price: p });
+                                        break;
+                                    }
+                                }
                                 box = box.parentElement;
                             }
                         }
