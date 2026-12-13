@@ -1,0 +1,9 @@
+{
+  "name": "Food Compare",
+  "short_name": "FoodCompare",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#171a20",
+  "description": "Compare live Swiggy & Zomato food prices instantly with zero app download."
+}

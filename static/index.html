@@ -1,0 +1,1109 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#111111">
+    <link rel="manifest" href="/static/manifest.json">
+    <title>FOOD COMPARE</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <header class="navbar">
+        <div class="nav-spacer"></div>
+        <a href="/" class="brand">FOOD COMPARE</a>
+        <div class="nav-actions">
+            <button type="button" id="navCartBtn" class="icon-btn cart-nav-btn hidden" title="Open Compare Cart" aria-label="Open Compare Cart">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="9" cy="21" r="1"></circle>
+                    <circle cx="20" cy="21" r="1"></circle>
+                    <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path>
+                </svg>
+                <span id="navCartCount">0</span>
+            </button>
+            <button type="button" id="themeToggle" class="icon-btn" title="Switch Theme" aria-label="Toggle theme">
+                <svg id="themeIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                </svg>
+            </button>
+        </div>
+    </header>
+
+    <main class="container">
+        <section class="hero">
+            <h1>Pay less for the same food.</h1>
+            <p class="subtitle">Real-time Swiggy and Zomato bill comparison for serviceable delivery areas. No login required.</p>
+
+            <form id="searchForm" class="search-form" autocomplete="off">
+                <div class="field ac-wrap">
+                    <label for="dishInput">Dish</label>
+                    <input type="text" id="dishInput" placeholder="e.g. Margherita Pizza" autocomplete="off" required>
+                    <div id="dishDropdown" class="ac-menu hidden" role="listbox"></div>
+                </div>
+
+                <div class="field ac-wrap">
+                    <label for="brandInput">Brand (Optional)</label>
+                    <input type="text" id="brandInput" placeholder="e.g. Domino's Pizza" autocomplete="off">
+                    <div id="brandDropdown" class="ac-menu hidden" role="listbox"></div>
+                </div>
+
+                <div class="field ac-wrap">
+                    <label for="locationInput">Delivery Area</label>
+                    <div class="city-wrap">
+                        <input type="text" id="locationInput" placeholder="Area, city, or pincode" autocomplete="off" required>
+                        <button type="button" id="gpsBtn" class="gps-btn" title="Detect current delivery area" aria-label="Detect current location">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                                <circle cx="12" cy="10" r="3"></circle>
+                            </svg>
+                        </button>
+                    </div>
+                    <div id="locationDropdown" class="ac-menu ac-menu-wide hidden" role="listbox"></div>
+                </div>
+
+                <button type="submit" id="searchBtn" class="submit-btn">Compare</button>
+            </form>
+
+            <div class="quick-row" id="quickRow">
+                <button type="button" class="quick-pill" data-dish="Crispy Veg Burger" data-brand="Burger King">Burger King / Burger</button>
+                <button type="button" class="quick-pill" data-dish="Mexican McAloo Tikki Burger" data-brand="McDonald's">McDonald's / Tikki</button>
+                <button type="button" class="quick-pill" data-dish="Margherita Pizza" data-brand="Domino's Pizza">Domino's / Pizza</button>
+                <button type="button" class="quick-pill" data-dish="Paneer Biryani" data-brand="">Any / Biryani</button>
+            </div>
+
+            <div id="recentRow" class="recent-row hidden"></div>
+        </section>
+
+        <!-- Interactive Controls Bar -->
+        <section id="controlBar" class="control-bar hidden">
+            <div class="left-controls">
+                <div class="qty-box" aria-label="Quantity">
+                    <span class="qty-label">Qty</span>
+                    <button type="button" id="qtyMinus" aria-label="Decrease quantity">&minus;</button>
+                    <span id="qtyValue">1</span>
+                    <button type="button" id="qtyPlus" aria-label="Increase quantity">+</button>
+                </div>
+                <button type="button" id="swiggyOneBtn" class="toggle-chip" aria-pressed="false">
+                    <span class="dot dot-swiggy"></span>Swiggy One
+                </button>
+                <button type="button" id="zomatoGoldBtn" class="toggle-chip" aria-pressed="false">
+                    <span class="dot dot-zomato"></span>Zomato Gold
+                </button>
+                <button type="button" id="couponBtn" class="toggle-chip" aria-pressed="false">
+                    Est. Coupon
+                </button>
+            </div>
+            <div class="right-controls">
+                <button type="button" id="copySummaryBtn" class="text-btn">Copy Summary</button>
+                <button type="button" id="shareBtn" class="text-btn">Share Link</button>
+                <button type="button" id="refreshBtn" class="text-btn">Refresh</button>
+            </div>
+        </section>
+
+        <div id="alertZone" class="alert-zone hidden"></div>
+
+        <div id="loading" class="status hidden">
+            <div class="spinner"></div>
+            <p id="loadingText">Checking live Swiggy and Zomato prices...</p>
+        </div>
+        <div id="errorBox" class="status error hidden"></div>
+
+        <!-- 1. Primary Battle / Overall Winner / Not Serviceable Notice -->
+        <section id="primarySection" class="hidden"></section>
+
+        <!-- 2. Direct / Zero-Markup Quick Check -->
+        <section id="directSection" class="direct-strip hidden"></section>
+
+        <!-- 3. Same Brand on Both Apps -->
+        <section id="sameBrandSection" class="hidden">
+            <div class="section-head">
+                <h3 class="section-label">Same Brand Across Platforms</h3>
+            </div>
+            <div id="sameBrandList" class="same-brand-list"></div>
+        </section>
+
+        <!-- 4. Other Brands with Clean Filter & Sort -->
+        <section id="othersSection" class="hidden">
+            <div class="section-head">
+                <h3 id="othersTitle" class="section-label">Other Brands</h3>
+                <div class="filter-bar">
+                    <div class="segmented" id="appFilterGroup">
+                        <button type="button" class="seg-btn active" data-app="ALL">All</button>
+                        <button type="button" class="seg-btn" data-app="Swiggy">Swiggy</button>
+                        <button type="button" class="seg-btn" data-app="Zomato">Zomato</button>
+                    </div>
+                    <select id="budgetFilter" class="mini-select" aria-label="Budget filter">
+                        <option value="0">Any Price</option>
+                        <option value="150">Under ₹150</option>
+                        <option value="250">Under ₹250</option>
+                        <option value="400">Under ₹400</option>
+                    </select>
+                    <select id="sortFilter" class="mini-select" aria-label="Sort options">
+                        <option value="final">Sort: Lowest Bill</option>
+                        <option value="base">Sort: Lowest Item</option>
+                        <option value="high">Sort: Highest Bill</option>
+                    </select>
+                </div>
+            </div>
+            <div id="othersList" class="others-list"></div>
+        </section>
+    </main>
+
+    <!-- Sticky Compare Cart Bar -->
+    <div id="cartBar" class="cart-bar hidden">
+        <div class="cart-inner">
+            <div class="cart-summary-click" id="openCartBarArea">
+                <div class="cart-title" id="cartTitle">Compare Cart (0 items)</div>
+                <div class="cart-sub" id="cartSub"></div>
+            </div>
+            <div class="cart-actions">
+                <button type="button" id="viewCartBtn" class="cart-view-btn">View Cart</button>
+                <button type="button" id="clearCartBtn" class="text-btn">Clear</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Full Multi-Item Cart Comparison Modal -->
+    <div id="cartModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cartModalHeading">
+        <div class="modal-card cart-modal-card">
+            <div class="modal-header">
+                <div>
+                    <h3 id="cartModalHeading">Multi-Item Cart Comparison</h3>
+                    <p class="modal-sub">Full bill breakdown with active membership and coupon toggles</p>
+                </div>
+                <button type="button" id="closeCartModalBtn" class="icon-btn" aria-label="Close Cart">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <div id="cartItemsList" class="cart-items-list"></div>
+            <div id="cartBillComparison" class="cart-bill-grid"></div>
+        </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <script>
+        const APP_PACKAGES = {
+            Swiggy: "in.swiggy.android",
+            Zomato: "com.application.zomato"
+        };
+
+        const els = {
+            form: document.getElementById("searchForm"),
+            dish: document.getElementById("dishInput"),
+            brand: document.getElementById("brandInput"),
+            city: document.getElementById("locationInput"),
+            dishDropdown: document.getElementById("dishDropdown"),
+            brandDropdown: document.getElementById("brandDropdown"),
+            locationDropdown: document.getElementById("locationDropdown"),
+            gpsBtn: document.getElementById("gpsBtn"),
+            recentRow: document.getElementById("recentRow"),
+            controlBar: document.getElementById("controlBar"),
+            alertZone: document.getElementById("alertZone"),
+            loading: document.getElementById("loading"),
+            loadingText: document.getElementById("loadingText"),
+            errorBox: document.getElementById("errorBox"),
+            primarySection: document.getElementById("primarySection"),
+            directSection: document.getElementById("directSection"),
+            sameBrandSection: document.getElementById("sameBrandSection"),
+            sameBrandList: document.getElementById("sameBrandList"),
+            othersSection: document.getElementById("othersSection"),
+            othersTitle: document.getElementById("othersTitle"),
+            othersList: document.getElementById("othersList"),
+            themeToggle: document.getElementById("themeToggle"),
+            themeIcon: document.getElementById("themeIcon"),
+            qtyValue: document.getElementById("qtyValue"),
+            swiggyOneBtn: document.getElementById("swiggyOneBtn"),
+            zomatoGoldBtn: document.getElementById("zomatoGoldBtn"),
+            couponBtn: document.getElementById("couponBtn"),
+            budgetFilter: document.getElementById("budgetFilter"),
+            sortFilter: document.getElementById("sortFilter"),
+            navCartBtn: document.getElementById("navCartBtn"),
+            navCartCount: document.getElementById("navCartCount"),
+            cartBar: document.getElementById("cartBar"),
+            cartTitle: document.getElementById("cartTitle"),
+            cartSub: document.getElementById("cartSub"),
+            cartModal: document.getElementById("cartModal"),
+            cartItemsList: document.getElementById("cartItemsList"),
+            cartBillComparison: document.getElementById("cartBillComparison"),
+            toast: document.getElementById("toast")
+        };
+
+        const state = {
+            lastData: null,
+            qty: 1,
+            swiggyOne: false,
+            zomatoGold: false,
+            applyCoupon: false,
+            appFilter: "ALL",
+            budgetMax: 0,
+            sortBy: "final",
+            selectedLoc: { label: "", city: "", lat: null, lng: null },
+            cart: JSON.parse(localStorage.getItem("fc_cart_v2") || "[]"),
+            loadingTimer: null
+        };
+
+        initTheme();
+        renderRecentSearches();
+        renderCartUI();
+
+        window.addEventListener("DOMContentLoaded", () => {
+            const params = new URLSearchParams(window.location.search);
+            const d = params.get("dish");
+            const b = params.get("brand") || "";
+            const c = params.get("city");
+            const a = params.get("area") || c || "";
+            const lat = params.get("lat");
+            const lng = params.get("lng");
+            if (d && c) {
+                els.dish.value = d;
+                els.brand.value = b;
+                els.city.value = a;
+                state.selectedLoc = {
+                    label: a,
+                    city: c,
+                    lat: lat ? parseFloat(lat) : null,
+                    lng: lng ? parseFloat(lng) : null
+                };
+                if (state.selectedLoc.lat) els.gpsBtn.classList.add("active");
+                runSearch(false);
+            }
+        });
+
+        // ---------- AUTOCOMPLETE ----------
+        function debounce(fn, delay) {
+            let timer;
+            return (...args) => {
+                clearTimeout(timer);
+                timer = setTimeout(() => fn(...args), delay);
+            };
+        }
+
+        function closeAllDropdowns() {
+            els.dishDropdown.classList.add("hidden");
+            els.brandDropdown.classList.add("hidden");
+            els.locationDropdown.classList.add("hidden");
+        }
+
+        document.addEventListener("click", (e) => {
+            if (!e.target.closest(".ac-wrap")) closeAllDropdowns();
+        });
+
+        function setupAutocomplete({ input, menu, endpoint, isLocation = false, onSelect }) {
+            let activeIdx = -1;
+            let items = [];
+
+            const renderMenu = (loadingState = false) => {
+                let html = "";
+
+                if (isLocation) {
+                    html += `
+                        <button type="button" class="ac-item ac-gps-row" data-gps="true">
+                            <span class="ac-icon">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="3"></circle>
+                                    <path d="M12 2v4m0 12v4M2 12h4m12 0h4"></path>
+                                </svg>
+                            </span>
+                            <span class="ac-text">
+                                <span class="ac-main">Detect current location</span>
+                                <span class="ac-sub">Use GPS for nearby serviceable outlets</span>
+                            </span>
+                        </button>
+                    `;
+                }
+
+                if (loadingState) {
+                    html += `<div class="ac-loading">Searching serviceable hubs...</div>`;
+                } else if (items.length) {
+                    html += items.map((item, idx) => {
+                        const main = isLocation ? item.label : item.name;
+                        const sub = isLocation ? item.sublabel : item.tag;
+                        const iconHtml = isLocation
+                            ? `<span class="ac-pin"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg></span>`
+                            : "";
+                        return `
+                            <button type="button" class="ac-item ${idx === activeIdx ? 'active' : ''}" data-idx="${idx}">
+                                ${iconHtml}
+                                <span class="ac-text">
+                                    <span class="ac-main">${escapeHtml(main)}</span>
+                                    ${sub ? `<span class="ac-sub">${escapeHtml(sub)}</span>` : ''}
+                                </span>
+                            </button>
+                        `;
+                    }).join("");
+                } else if (isLocation) {
+                    html += `<div class="ac-loading">Not a Swiggy/Zomato hub. Press Compare to check direct brand delivery.</div>`;
+                } else {
+                    menu.classList.add("hidden");
+                    return;
+                }
+
+                menu.innerHTML = html;
+                menu.classList.remove("hidden");
+            };
+
+            const fetchSuggestions = debounce(async () => {
+                const q = input.value.trim();
+                if (isLocation && q.length >= 2) renderMenu(true);
+                try {
+                    const res = await fetch(`${endpoint}?q=${encodeURIComponent(q)}`);
+                    const data = await res.json();
+                    items = data.suggestions || [];
+                    activeIdx = -1;
+                    renderMenu(false);
+                } catch {
+                    items = [];
+                    renderMenu(false);
+                }
+            }, isLocation ? 220 : 110);
+
+            input.addEventListener("focus", () => {
+                closeAllDropdowns();
+                fetchSuggestions();
+            });
+
+            input.addEventListener("input", () => {
+                if (isLocation) {
+                    state.selectedLoc = { label: "", city: "", lat: null, lng: null };
+                    els.gpsBtn.classList.remove("active");
+                }
+                fetchSuggestions();
+            });
+
+            input.addEventListener("keydown", (e) => {
+                if (menu.classList.contains("hidden") || !items.length) return;
+                if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    activeIdx = (activeIdx + 1) % items.length;
+                    renderMenu(false);
+                } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    activeIdx = (activeIdx - 1 + items.length) % items.length;
+                    renderMenu(false);
+                } else if (e.key === "Enter" && activeIdx >= 0) {
+                    e.preventDefault();
+                    onSelect(items[activeIdx]);
+                    menu.classList.add("hidden");
+                } else if (e.key === "Escape") {
+                    menu.classList.add("hidden");
+                }
+            });
+
+            menu.addEventListener("mousedown", (e) => {
+                e.preventDefault();
+                const gpsRow = e.target.closest('[data-gps="true"]');
+                if (gpsRow) {
+                    menu.classList.add("hidden");
+                    detectGPSLocation();
+                    return;
+                }
+                const row = e.target.closest(".ac-item[data-idx]");
+                if (!row) return;
+                const chosen = items[Number(row.dataset.idx)];
+                if (chosen) {
+                    onSelect(chosen);
+                    menu.classList.add("hidden");
+                }
+            });
+        }
+
+        setupAutocomplete({
+            input: els.dish,
+            menu: els.dishDropdown,
+            endpoint: "/api/suggest/dish",
+            onSelect: (item) => { els.dish.value = item.name; }
+        });
+
+        setupAutocomplete({
+            input: els.brand,
+            menu: els.brandDropdown,
+            endpoint: "/api/suggest/brand",
+            onSelect: (item) => { els.brand.value = item.name; }
+        });
+
+        setupAutocomplete({
+            input: els.city,
+            menu: els.locationDropdown,
+            endpoint: "/api/suggest/location",
+            isLocation: true,
+            onSelect: (loc) => {
+                const displayText = loc.city && loc.label.toLowerCase() !== loc.city.toLowerCase()
+                    ? `${loc.label}, ${loc.city}`
+                    : loc.label;
+                els.city.value = displayText;
+                state.selectedLoc = {
+                    label: displayText,
+                    city: loc.city || loc.label,
+                    lat: loc.lat,
+                    lng: loc.lng
+                };
+                els.gpsBtn.classList.add("active");
+                showToast(`Delivery area set to ${displayText}.`);
+            }
+        });
+
+        // ---------- GPS ----------
+        function detectGPSLocation() {
+            if (!navigator.geolocation) return showToast("Location is not supported in this browser.");
+            showToast("Detecting your current delivery area...");
+            navigator.geolocation.getCurrentPosition(
+                async (pos) => {
+                    const lat = pos.coords.latitude;
+                    const lng = pos.coords.longitude;
+                    try {
+                        const res = await fetch(`/api/reverse-geocode?lat=${lat}&lng=${lng}`);
+                        const loc = await res.json();
+                        const displayText = loc.city && loc.label.toLowerCase() !== loc.city.toLowerCase()
+                            ? `${loc.label}, ${loc.city}`
+                            : (loc.label || "Current Location");
+                        els.city.value = displayText;
+                        state.selectedLoc = {
+                            label: displayText,
+                            city: loc.city || loc.label || "Current Location",
+                            lat: loc.lat,
+                            lng: loc.lng
+                        };
+                        els.gpsBtn.classList.add("active");
+                        showToast(`Location locked: ${displayText}.`);
+                    } catch {
+                        els.city.value = "Current Location";
+                        state.selectedLoc = { label: "Current Location", city: "Current Location", lat, lng };
+                        els.gpsBtn.classList.add("active");
+                        showToast("GPS coordinates locked.");
+                    }
+                },
+                () => {
+                    els.gpsBtn.classList.remove("active");
+                    showToast("Location permission denied. Choose an area from the dropdown.");
+                }
+            );
+        }
+
+        els.gpsBtn.addEventListener("click", detectGPSLocation);
+
+        // ---------- SMART DEEP LINK ----------
+        function buildSmartHref(appName, webUrl) {
+            const isAndroid = /Android/i.test(navigator.userAgent);
+            const pkg = APP_PACKAGES[appName];
+            if (isAndroid && pkg && webUrl.startsWith("https://")) {
+                const withoutScheme = webUrl.replace(/^https?:\/\//, "");
+                const fallback = encodeURIComponent(webUrl);
+                return `intent://${withoutScheme}#Intent;scheme=https;package=${pkg};S.browser_fallback_url=${fallback};end`;
+            }
+            return webUrl;
+        }
+
+        function getDotClass(appName) {
+            return (appName || "").toLowerCase() === "zomato" ? "dot-zomato" : "dot-swiggy";
+        }
+
+        // ---------- THEME ----------
+        function initTheme() { applyTheme(localStorage.getItem("fc_theme") || "light"); }
+        function applyTheme(theme) {
+            document.documentElement.setAttribute("data-theme", theme);
+            localStorage.setItem("fc_theme", theme);
+            els.themeIcon.innerHTML = theme === "dark"
+                ? '<circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>'
+                : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>';
+        }
+        els.themeToggle.addEventListener("click", () => {
+            applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
+        });
+
+        let toastTimer = null;
+        function showToast(msg) {
+            els.toast.textContent = msg;
+            els.toast.classList.remove("hidden");
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => els.toast.classList.add("hidden"), 2800);
+        }
+
+        // ---------- QUICK & RECENT ----------
+        document.getElementById("quickRow").addEventListener("click", (e) => {
+            const btn = e.target.closest(".quick-pill");
+            if (!btn) return;
+            els.dish.value = btn.dataset.dish || "";
+            els.brand.value = btn.dataset.brand || "";
+            if (!els.city.value.trim()) {
+                els.city.value = "CSMT (Fort), Mumbai";
+                state.selectedLoc = { label: "CSMT (Fort), Mumbai", city: "Mumbai", lat: 18.9398, lng: 72.8355 };
+                els.gpsBtn.classList.add("active");
+            }
+            runSearch(false);
+        });
+
+        function saveRecentSearch(dish, brand, area, city, lat, lng) {
+            let list = JSON.parse(localStorage.getItem("fc_recent") || "[]");
+            list = list.filter(i => !(i.dish.toLowerCase() === dish.toLowerCase() && i.brand.toLowerCase() === brand.toLowerCase() && i.area.toLowerCase() === area.toLowerCase()));
+            list.unshift({ dish, brand, area, city, lat, lng });
+            localStorage.setItem("fc_recent", JSON.stringify(list.slice(0, 3)));
+            renderRecentSearches();
+        }
+
+        function renderRecentSearches() {
+            const list = JSON.parse(localStorage.getItem("fc_recent") || "[]");
+            if (!list.length) { els.recentRow.classList.add("hidden"); return; }
+            els.recentRow.innerHTML = `<span class="recent-label">Recent:</span>` + list.map((item, idx) => `
+                <button type="button" class="recent-pill" data-idx="${idx}" title="${escapeHtml(item.dish)} (${escapeHtml(item.area || item.city)})">
+                    ${escapeHtml(item.brand ? `${item.brand} - ${item.dish}` : item.dish)} (${escapeHtml(item.area || item.city)})
+                </button>
+            `).join("");
+            els.recentRow.classList.remove("hidden");
+        }
+
+        els.recentRow.addEventListener("click", (e) => {
+            const btn = e.target.closest(".recent-pill");
+            if (!btn) return;
+            const list = JSON.parse(localStorage.getItem("fc_recent") || "[]");
+            const item = list[Number(btn.dataset.idx)];
+            if (!item) return;
+            els.dish.value = item.dish;
+            els.brand.value = item.brand;
+            els.city.value = item.area || item.city;
+            state.selectedLoc = { label: item.area || item.city, city: item.city, lat: item.lat || null, lng: item.lng || null };
+            els.gpsBtn.classList.toggle("active", Boolean(item.lat));
+            runSearch(false);
+        });
+
+        // ---------- CONTROLS ----------
+        els.form.addEventListener("submit", (e) => { e.preventDefault(); closeAllDropdowns(); runSearch(false); });
+        document.getElementById("refreshBtn").addEventListener("click", () => runSearch(true));
+        document.getElementById("qtyMinus").addEventListener("click", () => {
+            if (state.qty > 1) { state.qty--; els.qtyValue.textContent = state.qty; if (state.lastData) renderAll(state.lastData); }
+        });
+        document.getElementById("qtyPlus").addEventListener("click", () => {
+            if (state.qty < 10) { state.qty++; els.qtyValue.textContent = state.qty; if (state.lastData) renderAll(state.lastData); }
+        });
+
+        function bindToggle(btn, key) {
+            btn.addEventListener("click", () => {
+                state[key] = !state[key];
+                btn.classList.toggle("active", state[key]);
+                btn.setAttribute("aria-pressed", String(state[key]));
+                if (state.lastData) renderAll(state.lastData);
+                renderCartUI();
+            });
+        }
+        bindToggle(els.swiggyOneBtn, "swiggyOne");
+        bindToggle(els.zomatoGoldBtn, "zomatoGold");
+        bindToggle(els.couponBtn, "applyCoupon");
+
+        document.getElementById("appFilterGroup").addEventListener("click", (e) => {
+            const btn = e.target.closest(".seg-btn");
+            if (!btn) return;
+            document.querySelectorAll("#appFilterGroup .seg-btn").forEach(b => b.classList.remove("active"));
+            btn.classList.add("active");
+            state.appFilter = btn.dataset.app;
+            if (state.lastData) renderAll(state.lastData);
+        });
+        els.budgetFilter.addEventListener("change", () => { state.budgetMax = Number(els.budgetFilter.value); if (state.lastData) renderAll(state.lastData); });
+        els.sortFilter.addEventListener("change", () => { state.sortBy = els.sortFilter.value; if (state.lastData) renderAll(state.lastData); });
+
+        document.getElementById("shareBtn").addEventListener("click", async () => {
+            const url = new URL(window.location.origin);
+            url.searchParams.set("dish", els.dish.value.trim());
+            if (els.brand.value.trim()) url.searchParams.set("brand", els.brand.value.trim());
+            url.searchParams.set("city", state.selectedLoc.city || els.city.value.trim());
+            url.searchParams.set("area", els.city.value.trim());
+            if (state.selectedLoc.lat) { url.searchParams.set("lat", state.selectedLoc.lat); url.searchParams.set("lng", state.selectedLoc.lng); }
+            await copyText(url.toString(), "Comparison link copied to clipboard.");
+        });
+
+        document.getElementById("copySummaryBtn").addEventListener("click", async () => {
+            if (!state.lastData) return;
+            const d = state.lastData;
+            const opts = (d.target_brand_options?.length ? d.target_brand_options : d.other_options || []).map(calcPrice);
+            const lines = [
+                `Food Compare: ${d.brand ? d.brand + " - " : ""}${d.dish} (${d.area || d.location})`,
+                ...opts.slice(0, 5).map(o => `- ${o.app} (${o.restaurant}): ₹${Math.round(o.calc_final)}`)
+            ];
+            await copyText(lines.join("\n"), "Price summary copied.");
+        });
+
+        async function copyText(text, successMsg) {
+            try { await navigator.clipboard.writeText(text); if (successMsg) showToast(successMsg); } catch {}
+        }
+
+        // ---------- CART ----------
+        function saveCart() { localStorage.setItem("fc_cart_v2", JSON.stringify(state.cart)); }
+
+        function addToCart(item) {
+            const existing = state.cart.find(c =>
+                c.dish_name.toLowerCase() === item.dish_name.toLowerCase() &&
+                c.restaurant.toLowerCase() === item.restaurant.toLowerCase()
+            );
+
+            let swiggyPrice = item.app === "Swiggy" ? item.base_price : null;
+            let zomatoPrice = item.app === "Zomato" ? item.base_price : null;
+            let swiggyUrl = item.app === "Swiggy" ? item.url : "";
+            let zomatoUrl = item.app === "Zomato" ? item.url : "";
+
+            if (state.lastData) {
+                const pool = [...(state.lastData.target_brand_options || []), ...(state.lastData.other_options || [])];
+                for (const p of pool) {
+                    if (p.restaurant.toLowerCase() === item.restaurant.toLowerCase()) {
+                        if (p.app === "Swiggy" && !swiggyPrice) { swiggyPrice = p.base_price; swiggyUrl = p.url; }
+                        if (p.app === "Zomato" && !zomatoPrice) { zomatoPrice = p.base_price; zomatoUrl = p.url; }
+                    }
+                }
+            }
+
+            if (existing) {
+                existing.qty += state.qty;
+                if (swiggyPrice) { existing.swiggyPrice = swiggyPrice; existing.swiggyUrl = swiggyUrl; }
+                if (zomatoPrice) { existing.zomatoPrice = zomatoPrice; existing.zomatoUrl = zomatoUrl; }
+            } else {
+                state.cart.push({
+                    dish_name: item.dish_name,
+                    restaurant: item.restaurant,
+                    qty: state.qty,
+                    swiggyPrice: swiggyPrice || item.base_price,
+                    zomatoPrice: zomatoPrice || item.base_price,
+                    swiggyUrl: swiggyUrl || `https://www.swiggy.com/search?query=${encodeURIComponent(item.restaurant + " " + item.dish_name)}`,
+                    zomatoUrl: zomatoUrl || "https://www.zomato.com/"
+                });
+            }
+
+            saveCart();
+            renderCartUI();
+            showToast(`Added ${state.qty}x "${item.dish_name}" to compare cart.`);
+        }
+
+        function updateCartItemQty(idx, delta) {
+            if (!state.cart[idx]) return;
+            state.cart[idx].qty += delta;
+            if (state.cart[idx].qty <= 0) state.cart.splice(idx, 1);
+            saveCart();
+            renderCartUI();
+            if (!state.cart.length) els.cartModal.classList.add("hidden");
+        }
+
+        function clearCart() {
+            state.cart = [];
+            saveCart();
+            renderCartUI();
+            els.cartModal.classList.add("hidden");
+        }
+
+        document.getElementById("clearCartBtn").addEventListener("click", clearCart);
+        document.getElementById("viewCartBtn").addEventListener("click", () => els.cartModal.classList.remove("hidden"));
+        document.getElementById("openCartBarArea").addEventListener("click", () => els.cartModal.classList.remove("hidden"));
+        els.navCartBtn.addEventListener("click", () => els.cartModal.classList.remove("hidden"));
+        document.getElementById("closeCartModalBtn").addEventListener("click", () => els.cartModal.classList.add("hidden"));
+        els.cartModal.addEventListener("click", (e) => { if (e.target === els.cartModal) els.cartModal.classList.add("hidden"); });
+
+        function calculateFullCartTotals() {
+            const totalQty = state.cart.reduce((s, i) => s + i.qty, 0);
+            const swiggySub = +state.cart.reduce((s, i) => s + (i.swiggyPrice * i.qty), 0).toFixed(2);
+            const zomatoSub = +state.cart.reduce((s, i) => s + (i.zomatoPrice * i.qty), 0).toFixed(2);
+
+            const swiggyDel = state.swiggyOne ? 0 : 35;
+            const swiggyDelNote = (state.swiggyOne && swiggySub < 149) ? " (Min ₹149)" : "";
+            const zomatoDel = state.zomatoGold ? 0 : 40;
+            const zomatoDelNote = (state.zomatoGold && zomatoSub < 199) ? " (Min ₹199)" : "";
+
+            const pack = 20 * totalQty;
+            const platform = 10;
+            const swiggyGst = +(swiggySub * 0.05).toFixed(2);
+            const zomatoGst = +(zomatoSub * 0.05).toFixed(2);
+            const swiggyCoupon = state.applyCoupon ? Math.min(100, Math.max(20, Math.round(swiggySub * 0.2))) : 0;
+            const zomatoCoupon = state.applyCoupon ? Math.min(100, Math.max(20, Math.round(zomatoSub * 0.2))) : 0;
+
+            return {
+                totalQty,
+                swiggy: { sub: swiggySub, del: swiggyDel, delNote: swiggyDelNote, pack, platform, gst: swiggyGst, coupon: swiggyCoupon, total: Math.max(0, +(swiggySub + swiggyDel + pack + platform + swiggyGst - swiggyCoupon).toFixed(2)) },
+                zomato: { sub: zomatoSub, del: zomatoDel, delNote: zomatoDelNote, pack, platform, gst: zomatoGst, coupon: zomatoCoupon, total: Math.max(0, +(zomatoSub + zomatoDel + pack + platform + zomatoGst - zomatoCoupon).toFixed(2)) }
+            };
+        }
+
+        function renderCartUI() {
+            const totalItems = state.cart.reduce((s, i) => s + i.qty, 0);
+            if (!totalItems) { els.cartBar.classList.add("hidden"); els.navCartBtn.classList.add("hidden"); return; }
+
+            els.navCartCount.textContent = totalItems;
+            els.navCartBtn.classList.remove("hidden");
+
+            const bills = calculateFullCartTotals();
+            const diff = Math.round(Math.abs(bills.swiggy.total - bills.zomato.total));
+            const winner = bills.swiggy.total <= bills.zomato.total ? "Swiggy" : "Zomato";
+            els.cartTitle.textContent = `Compare Cart (${totalItems} ${totalItems === 1 ? 'item' : 'items'})`;
+            els.cartSub.textContent = `Swiggy: ₹${Math.round(bills.swiggy.total)}  |  Zomato: ₹${Math.round(bills.zomato.total)}${diff > 0 ? `  |  Save ₹${diff} on ${winner}` : ''}`;
+            els.cartBar.classList.remove("hidden");
+
+            els.cartItemsList.innerHTML = state.cart.map((item, idx) => `
+                <div class="cart-item-row">
+                    <div class="other-info">
+                        <div class="other-dish">${escapeHtml(item.dish_name)}</div>
+                        <div class="other-meta">${escapeHtml(item.restaurant)} &middot; Swiggy ₹${item.swiggyPrice} / Zomato ₹${item.zomatoPrice}</div>
+                    </div>
+                    <div class="qty-box">
+                        <button type="button" data-cart-dec="${idx}">&minus;</button>
+                        <span>${item.qty}</span>
+                        <button type="button" data-cart-inc="${idx}">+</button>
+                    </div>
+                </div>
+            `).join("");
+
+            els.cartItemsList.querySelectorAll("[data-cart-dec]").forEach(b => b.addEventListener("click", () => updateCartItemQty(Number(b.dataset.cartDec), -1)));
+            els.cartItemsList.querySelectorAll("[data-cart-inc]").forEach(b => b.addEventListener("click", () => updateCartItemQty(Number(b.dataset.cartInc), 1)));
+
+            const swiggyWins = bills.swiggy.total <= bills.zomato.total;
+            els.cartBillComparison.innerHTML = `
+                <div class="battle-card ${swiggyWins ? 'winner-battle' : ''}">
+                    <div class="battle-head"><span class="app-label"><span class="dot dot-swiggy"></span>Swiggy Cart</span>${swiggyWins ? '<span class="win-tag">Lowest</span>' : ''}</div>
+                    <div class="battle-price">₹${Math.round(bills.swiggy.total)}</div>
+                    <div class="receipt">
+                        <div><span>Items (${bills.totalQty})</span><span>₹${bills.swiggy.sub}</span></div>
+                        <div><span>Delivery</span><span>${bills.swiggy.del === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + bills.swiggy.delNote + '</small>' : '₹' + bills.swiggy.del}</span></div>
+                        <div><span>Packaging &amp; Platform</span><span>₹${bills.swiggy.pack + bills.swiggy.platform}</span></div>
+                        <div><span>GST (5%)</span><span>₹${bills.swiggy.gst}</span></div>
+                        ${bills.swiggy.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${bills.swiggy.coupon}</span></div>` : ''}
+                    </div>
+                    <a href="${buildSmartHref('Swiggy', state.cart[0]?.swiggyUrl || 'https://www.swiggy.com/')}" target="_blank" rel="noopener" class="${swiggyWins ? 'cta-btn' : 'secondary-btn'}">Order on Swiggy</a>
+                </div>
+                <div class="battle-card ${!swiggyWins ? 'winner-battle' : ''}">
+                    <div class="battle-head"><span class="app-label"><span class="dot dot-zomato"></span>Zomato Cart</span>${!swiggyWins ? '<span class="win-tag">Lowest</span>' : ''}</div>
+                    <div class="battle-price">₹${Math.round(bills.zomato.total)}</div>
+                    <div class="receipt">
+                        <div><span>Items (${bills.totalQty})</span><span>₹${bills.zomato.sub}</span></div>
+                        <div><span>Delivery</span><span>${bills.zomato.del === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + bills.zomato.delNote + '</small>' : '₹' + bills.zomato.del}</span></div>
+                        <div><span>Packaging &amp; Platform</span><span>₹${bills.zomato.pack + bills.zomato.platform}</span></div>
+                        <div><span>GST (5%)</span><span>₹${bills.zomato.gst}</span></div>
+                        ${bills.zomato.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${bills.zomato.coupon}</span></div>` : ''}
+                    </div>
+                    <a href="${buildSmartHref('Zomato', state.cart[0]?.zomatoUrl || 'https://www.zomato.com/')}" target="_blank" rel="noopener" class="${!swiggyWins ? 'cta-btn' : 'secondary-btn'}">Order on Zomato</a>
+                </div>
+            `;
+        }
+
+        // ---------- SEARCH & RENDER ----------
+        async function runSearch(forceRefresh) {
+            const dish = els.dish.value.trim();
+            const brand = els.brand.value.trim();
+            const rawArea = els.city.value.trim();
+            const city = state.selectedLoc.city || rawArea.split(",").pop().trim() || rawArea;
+
+            const newUrl = new URL(window.location.origin);
+            newUrl.searchParams.set("dish", dish);
+            if (brand) newUrl.searchParams.set("brand", brand);
+            newUrl.searchParams.set("city", city);
+            newUrl.searchParams.set("area", rawArea);
+            if (state.selectedLoc.lat) { newUrl.searchParams.set("lat", state.selectedLoc.lat); newUrl.searchParams.set("lng", state.selectedLoc.lng); }
+            window.history.replaceState({}, "", newUrl);
+
+            els.primarySection.classList.add("hidden");
+            els.directSection.classList.add("hidden");
+            els.sameBrandSection.classList.add("hidden");
+            els.othersSection.classList.add("hidden");
+            els.controlBar.classList.add("hidden");
+            els.alertZone.classList.add("hidden");
+            els.errorBox.classList.add("hidden");
+            els.loading.classList.remove("hidden");
+
+            const steps = [
+                `Checking Swiggy coverage in ${rawArea}...`,
+                `Checking Zomato availability in ${city}...`,
+                "Calculating final bill breakdown..."
+            ];
+            let idx = 0;
+            els.loadingText.textContent = steps[0];
+            clearInterval(state.loadingTimer);
+            state.loadingTimer = setInterval(() => {
+                idx = (idx + 1) % steps.length;
+                els.loadingText.textContent = steps[idx];
+            }, 2500);
+
+            try {
+                const res = await fetch("/api/compare", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        dish, brand, location: city, area: rawArea,
+                        lat: state.selectedLoc.lat, lng: state.selectedLoc.lng,
+                        force_refresh: forceRefresh
+                    })
+                });
+
+                const data = await res.json();
+                clearInterval(state.loadingTimer);
+                els.loading.classList.add("hidden");
+
+                if (!res.ok) throw new Error(data.detail || "Unable to fetch prices.");
+
+                saveRecentSearch(dish, brand, rawArea, city, state.selectedLoc.lat, state.selectedLoc.lng);
+
+                if (data.status === "not_serviceable") {
+                    els.primarySection.innerHTML = `
+                        <div class="unserviceable-card">
+                            <span class="pill">Aggregator Coverage</span>
+                            <h2>${escapeHtml(data.message)}</h2>
+                            <p>We do not show fake outlets from other cities. Order directly from the official brand below or select a nearby serviceable hub.</p>
+                        </div>
+                    `;
+                    els.primarySection.classList.remove("hidden");
+                    renderDirectOptions(data.direct_options);
+                    return;
+                }
+
+                state.lastData = data;
+                els.controlBar.classList.remove("hidden");
+                renderAll(data);
+            } catch (err) {
+                clearInterval(state.loadingTimer);
+                els.loading.classList.add("hidden");
+                els.errorBox.textContent = err.message;
+                els.errorBox.classList.remove("hidden");
+            }
+        }
+
+        function calcPrice(item) {
+            const sub = +(item.base_price * state.qty).toFixed(2);
+            let del = item.delivery_fee;
+            let delNote = "";
+            if (state.swiggyOne && item.app === "Swiggy") { del = 0; if (sub < 149) delNote = " (Min ₹149)"; }
+            if (state.zomatoGold && item.app === "Zomato") { del = 0; if (sub < 199) delNote = " (Min ₹199)"; }
+            const pack = item.packaging_fee * state.qty;
+            const platform = item.platform_fee;
+            const gst = +(sub * 0.05).toFixed(2);
+            const coupon = state.applyCoupon ? Math.min(100, Math.max(20, Math.round(sub * 0.2))) : 0;
+            const total = Math.max(0, +(sub + del + pack + platform + gst - item.discount - coupon).toFixed(2));
+            return { ...item, item_subtotal: sub, active_delivery: del, del_note: delNote, active_pack: pack, active_gst: gst, coupon_discount: coupon, calc_final: total };
+        }
+
+        function escapeHtml(str) {
+            return String(str || "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+        }
+
+        function renderDirectOptions(directOptions) {
+            if (!directOptions || !directOptions.length) { els.directSection.classList.add("hidden"); return; }
+            els.directSection.innerHTML = `
+                <div class="direct-label">Direct Ordering Options</div>
+                <div class="direct-row">
+                    ${directOptions.map(opt => `
+                        <a href="${opt.url}" target="_blank" rel="noopener" class="direct-card">
+                            <div>
+                                <div class="direct-name">${escapeHtml(opt.name)}</div>
+                                <div class="direct-note">${escapeHtml(opt.note)}</div>
+                            </div>
+                            <span class="direct-arrow">&rarr;</span>
+                        </a>
+                    `).join("")}
+                </div>
+            `;
+            els.directSection.classList.remove("hidden");
+        }
+
+        function renderAll(data) {
+            const hasBrand = Boolean(data.brand && data.brand.trim());
+            const citySlug = data.location.toLowerCase().trim().replace(/\s+/g, "-");
+            const encodedQ = encodeURIComponent(`${data.brand} ${data.dish}`.trim());
+
+            els.primarySection.innerHTML = "";
+            els.alertZone.innerHTML = "";
+            els.alertZone.classList.add("hidden");
+            els.sameBrandSection.classList.add("hidden");
+            els.othersSection.classList.add("hidden");
+
+            const alerts = [];
+
+            if (hasBrand) {
+                const brandOpts = (data.target_brand_options || []).map(calcPrice).sort((a, b) => a.calc_final - b.calc_final);
+                const byApp = {};
+                for (const opt of brandOpts) byApp[opt.app] = opt;
+
+                const platformsToShow = ["Swiggy", "Zomato"];
+                const availableOpts = platformsToShow.map(p => byApp[p]).filter(Boolean).sort((a, b) => a.calc_final - b.calc_final);
+                const lowestFinal = availableOpts[0]?.calc_final;
+
+                let savingsBanner = "";
+                if (availableOpts.length >= 2) {
+                    const cheapest = availableOpts[0];
+                    const costliest = availableOpts[availableOpts.length - 1];
+                    const diff = Math.round(costliest.calc_final - cheapest.calc_final);
+                    savingsBanner = diff > 0
+                        ? `<div class="save-pill">SAVE ₹${diff} ON ${cheapest.app.toUpperCase()}</div>`
+                        : `<div class="save-pill neutral-pill">IDENTICAL FINAL PRICE</div>`;
+
+                    const baseSorted = [...availableOpts].sort((a, b) => a.item_subtotal - b.item_subtotal);
+                    const baseDiff = Math.round(baseSorted[baseSorted.length - 1].item_subtotal - baseSorted[0].item_subtotal);
+                    if (baseDiff >= 10) {
+                        alerts.push(`<strong>Menu Markup Detected:</strong> Base item price is ₹${baseDiff} higher on ${baseSorted[baseSorted.length - 1].app} before delivery and taxes.`);
+                    }
+                }
+
+                const buildBattleCard = (appName) => {
+                    const item = byApp[appName];
+                    const dotClass = getDotClass(appName);
+                    if (!item) {
+                        const fallbackWeb = appName === "Swiggy"
+                            ? `https://www.swiggy.com/search?query=${encodedQ}`
+                            : `https://www.zomato.com/${citySlug}/delivery?q=${encodedQ}`;
+                        return `
+                            <div class="battle-card muted-card">
+                                <span class="app-label"><span class="dot ${dotClass}"></span>${appName}</span>
+                                <p class="missing-text">Exact menu price not auto-listed for this outlet.</p>
+                                <a href="${buildSmartHref(appName, fallbackWeb)}" target="_blank" rel="noopener" class="mini-btn">Check on ${appName}</a>
+                            </div>
+                        `;
+                    }
+                    const isWinner = item.calc_final === lowestFinal;
+                    return `
+                        <div class="battle-card ${isWinner ? 'winner-battle' : ''}">
+                            <div class="battle-head"><span class="app-label"><span class="dot ${dotClass}"></span>${item.app}</span>${isWinner ? '<span class="win-tag">Lowest</span>' : ''}</div>
+                            <div class="battle-price">₹${Math.round(item.calc_final)}</div>
+                            <div class="battle-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(item.dish_name)}</div>
+                            <div class="receipt">
+                                <div><span>Item (${state.qty}x)</span><span>₹${item.item_subtotal}</span></div>
+                                <div><span>Delivery</span><span>${item.active_delivery === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + item.del_note + '</small>' : '₹' + item.active_delivery}</span></div>
+                                <div><span>Packaging &amp; Platform</span><span>₹${item.active_pack + item.platform_fee}</span></div>
+                                <div><span>GST (5%)</span><span>₹${item.active_gst}</span></div>
+                                ${item.coupon_discount > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${item.coupon_discount}</span></div>` : ''}
+                            </div>
+                            <div class="card-cta-group card-btn-row">
+                                <button type="button" class="add-cart-btn card-cart-btn" data-battle-app="${appName}">+ Cart</button>
+                                <a href="${buildSmartHref(item.app, item.url)}" target="_blank" rel="noopener"
+                                   data-order-app="${item.app}" data-order-dish="${escapeHtml(item.dish_name)}"
+                                   class="${isWinner ? 'cta-btn' : 'secondary-btn'} order-link">Order on ${item.app}</a>
+                            </div>
+                        </div>
+                    `;
+                };
+
+                els.primarySection.innerHTML = `
+                    <div class="battle-header">
+                        <h2>${escapeHtml(availableOpts[0]?.restaurant || data.brand)}</h2>
+                        <p>${escapeHtml(data.dish)} &middot; ${escapeHtml(data.area || data.location)}</p>
+                        ${savingsBanner}
+                    </div>
+                    <div class="battle-grid">${platformsToShow.map(buildBattleCard).join("")}</div>
+                `;
+                els.primarySection.classList.remove("hidden");
+                els.primarySection.querySelectorAll("[data-battle-app]").forEach(btn => {
+                    btn.addEventListener("click", () => { if (byApp[btn.dataset.battleApp]) addToCart(byApp[btn.dataset.battleApp]); });
+                });
+
+                const others = (data.other_options || []).map(calcPrice);
+                if (others.length) { els.othersTitle.textContent = `Other Brands for "${data.dish}"`; renderOthersList(others); }
+            } else {
+                const all = (data.other_options || []).map(calcPrice).sort((a, b) => a.calc_final - b.calc_final);
+                if (!all.length) return;
+                const best = all[0];
+                const maxSave = Math.round(all[all.length - 1].calc_final - best.calc_final);
+
+                els.primarySection.innerHTML = `
+                    <div class="winner-card">
+                        <span class="pill">Cheapest Overall &middot; ${escapeHtml(data.area || data.location)}</span>
+                        <div class="winner-price">₹${Math.round(best.calc_final)}</div>
+                        ${maxSave > 15 ? `<div class="save-pill">SAVE UP TO ₹${maxSave}</div>` : ''}
+                        <h2 class="winner-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(best.dish_name)}</h2>
+                        <p class="winner-meta">${escapeHtml(best.restaurant)} &middot; <span class="dot ${getDotClass(best.app)}"></span>${best.app}</p>
+                        <div class="receipt winner-receipt">
+                            <div><span>Item (${state.qty}x)</span><span>₹${best.item_subtotal}</span></div>
+                            <div><span>Delivery</span><span>${best.active_delivery === 0 ? '<strong class="green-txt">FREE</strong>' : '₹' + best.active_delivery}</span></div>
+                            <div><span>Packaging &amp; Platform</span><span>₹${best.active_pack + best.platform_fee}</span></div>
+                            <div><span>GST (5%)</span><span>₹${best.active_gst}</span></div>
+                            ${best.coupon_discount > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${best.coupon_discount}</span></div>` : ''}
+                        </div>
+                        <div class="winner-btn-row">
+                            <button type="button" id="winnerCartBtn" class="add-cart-btn card-cart-btn">+ Cart</button>
+                            <a href="${buildSmartHref(best.app, best.url)}" target="_blank" rel="noopener"
+                               data-order-app="${best.app}" data-order-dish="${escapeHtml(best.dish_name)}"
+                               class="cta-btn order-link">Order on ${best.app}</a>
+                        </div>
+                    </div>
+                `;
+                els.primarySection.classList.remove("hidden");
+                document.getElementById("winnerCartBtn")?.addEventListener("click", () => addToCart(best));
+
+                if (data.same_brand_groups?.length) {
+                    els.sameBrandList.innerHTML = data.same_brand_groups.map(group => {
+                        const opts = group.options.map(calcPrice).sort((a, b) => a.calc_final - b.calc_final);
+                        return `
+                            <div class="brand-box">
+                                <div class="brand-box-title">${escapeHtml(group.brand_name)}</div>
+                                ${opts.map((opt, idx) => `
+                                    <div class="brand-app-row">
+                                        <div class="other-info">
+                                            <span class="app-name"><span class="dot ${getDotClass(opt.app)}"></span>${opt.app}</span>
+                                            ${idx === 0 ? '<span class="win-tag">Lowest</span>' : ''}
+                                            <div class="other-meta">${escapeHtml(opt.dish_name)}</div>
+                                        </div>
+                                        <div class="other-action">
+                                            <span class="other-price">₹${Math.round(opt.calc_final)}</span>
+                                            <a href="${buildSmartHref(opt.app, opt.url)}" target="_blank" rel="noopener"
+                                               data-order-app="${opt.app}" data-order-dish="${escapeHtml(opt.dish_name)}"
+                                               class="mini-btn order-link">Order</a>
+                                        </div>
+                                    </div>
+                                `).join("")}
+                            </div>
+                        `;
+                    }).join("");
+                    els.sameBrandSection.classList.remove("hidden");
+                }
+
+                const rest = all.slice(1);
+                if (rest.length) { els.othersTitle.textContent = "Other Options"; renderOthersList(rest); }
+            }
+
+            renderDirectOptions(data.direct_options);
+            if (alerts.length) {
+                els.alertZone.innerHTML = alerts.map(a => `<div class="smart-alert">${a}</div>`).join("");
+                els.alertZone.classList.remove("hidden");
+            }
+            renderCartUI();
+        }
+
+        function renderOthersList(items) {
+            let list = [...items];
+            if (state.appFilter !== "ALL") list = list.filter(i => i.app === state.appFilter);
+            if (state.budgetMax > 0) list = list.filter(i => i.calc_final <= state.budgetMax);
+
+            if (state.sortBy === "base") list.sort((a, b) => (a.item_subtotal - b.item_subtotal) || (a.calc_final - b.calc_final));
+            else if (state.sortBy === "high") list.sort((a, b) => b.calc_final - a.calc_final);
+            else list.sort((a, b) => (a.calc_final - b.calc_final) || (a.item_subtotal - b.item_subtotal));
+
+            if (!list.length) {
+                els.othersList.innerHTML = `<p class="empty-msg">No options match the selected platform or price filter.</p>`;
+            } else {
+                els.othersList.innerHTML = list.map((item, idx) => `
+                    <div class="other-row">
+                        <div class="other-info">
+                            <div class="other-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(item.dish_name)}</div>
+                            <div class="other-meta">${escapeHtml(item.restaurant)} &middot; <span class="dot ${getDotClass(item.app)}"></span>${item.app} &middot; Item ₹${Math.round(item.item_subtotal)}</div>
+                        </div>
+                        <div class="other-action">
+                            <div class="price-stack">
+                                <span class="other-price">₹${Math.round(item.calc_final)}</span>
+                                <span class="price-sub">${state.sortBy === "base" ? `Item ₹${Math.round(item.item_subtotal)}` : "Est. Total"}</span>
+                            </div>
+                            <button type="button" class="add-cart-btn" data-cart-idx="${idx}">+ Cart</button>
+                            <a href="${buildSmartHref(item.app, item.url)}" target="_blank" rel="noopener"
+                               data-order-app="${item.app}" data-order-dish="${escapeHtml(item.dish_name)}"
+                               class="mini-btn order-link">Order</a>
+                        </div>
+                    </div>
+                `).join("");
+
+                els.othersList.querySelectorAll(".add-cart-btn").forEach(btn => {
+                    btn.addEventListener("click", () => addToCart(list[Number(btn.dataset.cartIdx)]));
+                });
+            }
+            els.othersSection.classList.remove("hidden");
+        }
+
+        document.addEventListener("click", (e) => {
+            const link = e.target.closest(".order-link");
+            if (!link) return;
+            const cleanDish = link.dataset.orderDish.replace(/\s*\(Menu Est\.\)/i, "").trim();
+            if (link.dataset.orderApp === "Zomato") {
+                copyText(cleanDish, `Opening Zomato. "${cleanDish}" highlighted & copied.`);
+            }
+        });
+    </script>
+</body>
+</html>
