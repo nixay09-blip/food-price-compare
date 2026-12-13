@@ -1,13 +1,11 @@
 import asyncio
+import http.cookiejar
 import json
 import math
-import os
 import random
 import re
-import sys
 import urllib.parse
 import urllib.request
-import nodriver as uc
 
 ZOMATO_CITY_IDS = {
     "mumbai": 3, "delhi": 1, "ncr": 1, "kolkata": 2,
@@ -15,8 +13,6 @@ ZOMATO_CITY_IDS = {
     "hyderabad": 6, "chennai": 7, "jaipur": 10,
     "ahmedabad": 11, "indore": 14, "surat": 38,
 }
-
-PROFILE_DIR = os.path.abspath("chrome_profile")
 
 ADDON_KEYWORDS = [
     "+", "combo", "meal", "with ", "pack of", "set of", "puff",
@@ -75,6 +71,12 @@ CATEGORY_RULES = {
     },
 }
 
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
 def _haversine_km(lat1, lng1, lat2, lng2) -> float:
     r = 6371.0
     p1, p2 = math.radians(lat1), math.radians(lat2)
@@ -93,7 +95,6 @@ def clean_highlight_phrase(dish_name: str) -> str:
     return t
 
 def append_text_highlight(url: str, dish_name: str) -> str:
-    # Use exact dish name first (without stripping parentheses) so browser text-fragment matches exact H3
     exact = re.sub(r"\s+", " ", (dish_name or "")).strip().rstrip(".,- ")
     phrase = exact or clean_highlight_phrase(dish_name)
     if not phrase or not url:
@@ -187,14 +188,26 @@ def build_zomato_order_url(raw_url: str, dish_name: str) -> str:
         clean_u = f"{clean_u}/order"
     return append_text_highlight(clean_u, dish_name)
 
-# ---------------- 1. SWIGGY ----------------
+def _make_opener(extra_cookies: dict = None):
+    cj = http.cookiejar.CookieJar()
+    if extra_cookies:
+        for domain, pairs in extra_cookies.items():
+            for k, v in pairs.items():
+                cookie = http.cookiejar.Cookie(
+                    version=0, name=k, value=v, port=None, port_specified=False,
+                    domain=domain, domain_specified=True, domain_initial_dot=True,
+                    path="/", path_specified=True, secure=True, expires=None,
+                    discard=True, comment=None, comment_url=None, rest={}
+                )
+                cj.set_cookie(cookie)
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+# ---------------- 1. SWIGGY HTTP ENGINE ----------------
 def is_swiggy_unserviceable(data: dict) -> bool:
     if not isinstance(data, dict):
         return True
     raw_dump = json.dumps(data).lower()
-    if "location_unserviceable" in raw_dump or "swiggy_not_present" in raw_dump or "not present at this location" in raw_dump:
-        return True
-    return False
+    return any(k in raw_dump for k in ("location_unserviceable", "swiggy_not_present", "not present at this location"))
 
 def build_swiggy_direct_url(rest_info: dict, dish_name: str, raw_city_slug: str) -> str:
     rest_id = str(rest_info.get("id", "")).strip()
@@ -317,317 +330,182 @@ def pick_swiggy_items(candidates: list, dish: str, brand: str = "", limit: int =
         for item in selected
     ]
 
-async def _set_swiggy_location_cookies(page, lat: float, lng: float, area: str):
-    loc_payload = json.dumps({
-        "lat": lat,
-        "lng": lng,
-        "address": area or "India",
+def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: float, area: str):
+    results = []
+    seen_keys = set()
+    raw_city_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
+
+    loc_cookie = urllib.parse.quote(json.dumps({
+        "lat": lat, "lng": lng,
+        "address": area or location,
         "area": area or "",
         "showUserDefaultAddressHint": False
+    }))
+    opener = _make_opener({
+        ".swiggy.com": {
+            "userLocation": loc_cookie,
+            "_guest_tid": str(random.randint(10000000, 99999999)),
+        }
     })
-    encoded_loc = urllib.parse.quote(loc_payload)
-    js = f"""
-    (() => {{
-        document.cookie = "userLocation={encoded_loc}; path=/; domain=.swiggy.com; max-age=86400";
-        document.cookie = "_guest_tid={random.randint(10000000, 99999999)}; path=/; domain=.swiggy.com; max-age=86400";
-    }})()
-    """
-    try:
-        await page.evaluate(js)
-    except Exception as e:
-        print("Swiggy cookie set warning:", e)
 
-async def _fetch_swiggy_api(browser, page, lat, lng, query):
-    encoded = urllib.parse.quote(query)
-    api_url = (
-        f"https://www.swiggy.com/dapi/restaurants/search/v3"
-        f"?lat={lat}&lng={lng}&str={encoded}&trackingId=null"
-        f"&submitAction=ENTER&queryUniqueId={random.randint(100000,999999)}&selectedPLTab=DISH"
-    )
-    js = f"""
-    (async () => {{
-        const r = await fetch("{api_url}", {{
-            credentials: "include",
-            headers: {{
-                "accept": "application/json, text/plain, */*",
-                "x-requested-with": "XMLHttpRequest"
-            }}
-        }});
-        if (!r.ok) return "";
-        return await r.text();
-    }})()
-    """
-    for attempt in range(3):
+    def call_api(query: str):
+        encoded = urllib.parse.quote(query)
+        api_url = (
+            f"https://www.swiggy.com/dapi/restaurants/search/v3"
+            f"?lat={lat}&lng={lng}&str={encoded}&trackingId=null"
+            f"&submitAction=ENTER&queryUniqueId={random.randint(100000,999999)}&selectedPLTab=DISH"
+        )
+        req = urllib.request.Request(
+            api_url,
+            headers={
+                "User-Agent": BROWSER_UA,
+                "Accept": "application/json, text/plain, */*",
+                "Referer": "https://www.swiggy.com/search",
+                "x-requested-with": "XMLHttpRequest",
+            },
+        )
         try:
-            active_page = browser.main_tab or page
-            raw = await active_page.evaluate(js, await_promise=True)
-            if raw and raw.strip().startswith("{"):
-                return json.loads(raw)
+            with opener.open(req, timeout=8) as resp:
+                raw = resp.read().decode("utf-8", errors="ignore")
+                if raw.strip().startswith("{"):
+                    return json.loads(raw)
         except Exception as e:
-            print(f"Swiggy retry {attempt + 1} ({query}):", e)
-        await asyncio.sleep(1.5)
-    return None
+            print(f"Swiggy HTTP warning ({query}):", e)
+        return None
 
-# ---------------- 2. ZOMATO ----------------
-def _discover_zomato_store_url_sync(brand: str, area: str, city: str) -> str:
-    """Fallback web discovery for exact Zomato restaurant /order URL in the user's area."""
+    def add_items(items):
+        for it in items:
+            key = (it["app"], norm_brand(it["restaurant"]), it["dish_name"].lower())
+            if key not in seen_keys:
+                seen_keys.add(key)
+                results.append(it)
+
+    if brand:
+        data_b = call_api(get_short_brand_query(brand, dish))
+        if data_b and not is_swiggy_unserviceable(data_b):
+            cand_b = []
+            extract_swiggy_candidates(data_b, cand_b, raw_city_slug, lat, lng)
+            add_items(pick_swiggy_items(cand_b, dish, brand=brand, limit=3))
+
+    data_g = call_api(dish)
+    if data_g and not is_swiggy_unserviceable(data_g):
+        cand_g = []
+        extract_swiggy_candidates(data_g, cand_g, raw_city_slug, lat, lng)
+        add_items(pick_swiggy_items(cand_g, dish, brand=brand, limit=6))
+
+    return results
+
+# ---------------- 2. ZOMATO HTTP + DISCOVERY ENGINE ----------------
+def _discover_zomato_store_urls_sync(brand: str, area: str, city: str) -> list:
     city_slug = re.sub(r"[^a-z0-9]+", "-", (city or "").lower().strip()).strip("-")
-    brand_slug_words = [w for w in re.sub(r"[^a-z0-9\s]", "", brand.lower()).split() if len(w) > 1]
+    brand_words = [w for w in re.sub(r"[^a-z0-9\s]", "", brand.lower()).split() if len(w) > 1]
     area_words = [w for w in re.sub(r"[^a-z0-9\s]", "", area.lower()).split() if len(w) > 2]
 
     queries = [
         f'site:zomato.com/{city_slug} "{brand}" "{area}"',
         f'site:zomato.com/{city_slug} "{brand}" {city}',
     ]
+    found = []
     for q in queries:
         try:
             url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(q)}"
-            req = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
-                    "Accept": "text/html",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=6) as resp:
+            req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA, "Accept": "text/html"})
+            with urllib.request.urlopen(req, timeout=7) as resp:
                 html_text = resp.read().decode("utf-8", errors="ignore")
 
-            matches = re.findall(r"https?://(?:www\.)?zomato\.com/([a-z0-9\-]+/[a-z0-9\-]+)(?:/(?:order|info|menu))?", html_text, flags=re.I)
-            candidates = []
+            matches = re.findall(
+                r"https?://(?:www\.)?zomato\.com/([a-z0-9\-]+/[a-z0-9\-]+)(?:/(?:order|info|menu))?",
+                html_text,
+                flags=re.I,
+            )
+            scored = []
             for path in matches:
                 low = path.lower()
                 if any(bad in low for bad in ["/delivery", "/restaurants", "/ncr/"]):
                     continue
                 if city_slug and not low.startswith(f"{city_slug}/"):
                     continue
-                if all(bw in low for bw in brand_slug_words[:2]):
+                if all(bw in low for bw in brand_words[:2]):
                     score = sum(1 for aw in area_words if aw in low)
-                    candidates.append((score, f"https://www.zomato.com/{path}/order"))
-
-            if candidates:
-                candidates.sort(key=lambda x: -x[0])
-                return candidates[0][1]
+                    full = f"https://www.zomato.com/{path}/order"
+                    if full not in [u for _, u in scored]:
+                        scored.append((score, full))
+            if scored:
+                scored.sort(key=lambda x: -x[0])
+                found.extend([u for _, u in scored[:3]])
+                break
         except Exception as e:
-            print("Zomato URL discovery fallback warning:", e)
-    return ""
+            print("Zomato store discovery warning:", e)
+    return found
 
-async def _resolve_zomato_location(page, area: str, location: str):
-    area_tokens = [w for w in re.sub(r"[^a-z0-9\s]", "", f"{area} {location}".lower()).split() if len(w) > 2]
-    city_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
+def _extract_zomato_menu_from_html_or_json(text: str) -> list:
+    dishes = []
+    seen = set()
 
-    for query in [area, location]:
-        if not query:
+    # 1. Try JSON-LD / embedded JSON dish objects ("name":"...","price":...)
+    for m in re.finditer(r'"name"\s*:\s*"([^"]{3,85})"\s*,\s*"[^"]*"\s*:\s*[^,]+,\s*"(?:price|min_price|default_price)"\s*:\s*(\d+(?:\.\d+)?)', text):
+        name = clean_name(m.group(1))
+        price = float(m.group(2))
+        if 25 <= price <= 2500 and name not in seen:
+            seen.add(name)
+            dishes.append({"name": name, "price": price})
+
+    # 2. Try HTML <h3>Dish Name</h3> ... ₹Price blocks
+    for m in re.finditer(r"<h3[^>]*>(.*?)</h3>(.{0,600})", text, flags=re.S | re.I):
+        raw_name = re.sub(r"<[^>]+>", " ", m.group(1))
+        name = clean_name(raw_name)
+        if not name or len(name) < 3 or len(name) > 90 or name in seen:
             continue
-        try:
-            loc_api = f"https://www.zomato.com/webroutes/location/search?q={urllib.parse.quote(query)}"
-            raw = await page.evaluate(
-                f"""(async () => {{
-                    const r = await fetch("{loc_api}", {{
-                        credentials: "include",
-                        headers: {{ "accept": "application/json", "x-requested-with": "XMLHttpRequest" }}
-                    }});
-                    return r.ok ? await r.text() : "";
-                }})()""",
-                await_promise=True,
-            )
-            data = json.loads(raw) if raw and raw.strip().startswith("{") else {}
-            suggestions = data.get("locationSuggestions") or data.get("suggestions") or []
-            for best in suggestions[:4]:
-                title = (best.get("title") or best.get("name") or "").lower()
-                city_name = (best.get("city_name") or "").lower()
-                raw_url = (best.get("order_url") or best.get("url") or "").lower()
-                combined = f"{title} {city_name} {raw_url}"
+        snippet = re.sub(r"<[^>]+>", " ", m.group(2))
+        pm = re.search(r"(?:₹|Rs\.?)\s*(\d+(?:\.\d+)?)(?!\s*(?:off|cashback|save|discount))", snippet, flags=re.I)
+        if pm:
+            price = float(pm.group(1))
+            if 25 <= price <= 2500:
+                seen.add(name)
+                dishes.append({"name": name, "price": price})
 
-                if not any(tok in combined for tok in area_tokens):
-                    continue
+    return dishes
 
-                city_id = best.get("city_id") or best.get("cityId")
-                entity_id = best.get("entity_id") or best.get("entityId") or city_id
-                entity_type = best.get("entity_type") or best.get("entityType") or "city"
-                orig_url = best.get("order_url") or best.get("url") or ""
-
-                if orig_url:
-                    full_url = orig_url if orig_url.startswith("http") else f"https://www.zomato.com{orig_url}"
-                else:
-                    slug = re.sub(r"[^a-z0-9]+", "-", (city_name or location.lower())).strip("-")
-                    full_url = f"https://www.zomato.com/{slug}/delivery"
-
-                if not city_id:
-                    for slug_k, cid_v in ZOMATO_CITY_IDS.items():
-                        if f"/{slug_k}/" in full_url.lower():
-                            city_id = cid_v
-                            entity_id = cid_v
-                            entity_type = "city"
-                            break
-
-                return {
-                    "city_id": city_id,
-                    "entity_id": entity_id,
-                    "entity_type": entity_type,
-                    "delivery_url": full_url,
-                    "area_tokens": area_tokens,
-                }
-        except Exception as e:
-            print(f"Zomato location check ({query}):", e)
-
-    # Fallback if location/search API was blocked on datacenter IP but city is known
-    if city_slug in ZOMATO_CITY_IDS:
-        cid = ZOMATO_CITY_IDS[city_slug]
-        return {
-            "city_id": cid,
-            "entity_id": cid,
-            "entity_type": "city",
-            "delivery_url": f"https://www.zomato.com/{city_slug}/delivery",
-            "area_tokens": area_tokens,
-        }
-
-    print(f"Zomato not serviceable in '{area}'")
-    return None
-
-def _collect_zomato_brand_urls(obj, brand_parts, found):
-    if isinstance(obj, dict):
-        for k in ("orderUrl", "resUrl", "url", "clickUrl"):
-            val = obj.get(k)
-            if isinstance(val, str) and "/" in val:
-                low = val.lower()
-                if all(p in low for p in brand_parts) and "/delivery" not in low and "/restaurants" not in low:
-                    if val not in found:
-                        found.append(val)
-        for v in obj.values():
-            _collect_zomato_brand_urls(v, brand_parts, found)
-    elif isinstance(obj, list):
-        for it in obj:
-            _collect_zomato_brand_urls(it, brand_parts, found)
-
-def _extract_zomato_menu_dishes(obj, items):
-    if isinstance(obj, dict):
-        name = obj.get("name")
-        raw_price = obj.get("price") or obj.get("min_price") or obj.get("display_price") or obj.get("default_price")
-        if isinstance(name, str) and raw_price and not obj.get("cuisines") and not obj.get("resId"):
-            m = re.search(r"(\d+(?:\.\d+)?)", str(raw_price))
-            if m:
-                price = float(m.group(1))
-                if 20 < price < 2500:
-                    items.append({"name": clean_name(name), "price": price})
-                    return
-        for v in obj.values():
-            _extract_zomato_menu_dishes(v, items)
-    elif isinstance(obj, list):
-        for it in obj:
-            _extract_zomato_menu_dishes(it, items)
-
-async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: str = ""):
+def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str):
     items = []
-    try:
-        await page.get("https://www.zomato.com/")
-        await page.sleep(2.0)
+    opener = _make_opener()
+    city_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
+    area_tokens = [w for w in re.sub(r"[^a-z0-9\s]", "", f"{area} {location}".lower()).split() if len(w) > 2]
 
-        loc_ctx = await _resolve_zomato_location(page, area, location)
-        if not loc_ctx:
-            return []
+    def z_get(url: str) -> str:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": BROWSER_UA,
+                "Accept": "text/html,application/json,*/*",
+                "Accept-Language": "en-IN,en;q=0.9",
+                "Referer": "https://www.zomato.com/",
+            },
+        )
+        try:
+            with opener.open(req, timeout=8) as resp:
+                return resp.read().decode("utf-8", errors="ignore")
+        except Exception as e:
+            print(f"Zomato HTTP warning ({url[:60]}):", e)
+            return ""
 
-        city_id = loc_ctx["city_id"]
-        entity_id = loc_ctx["entity_id"]
-        entity_type = loc_ctx["entity_type"]
-        delivery_url = loc_ctx["delivery_url"]
-        area_tokens = loc_ctx["area_tokens"]
-        main_cat = get_main_category(dish)
-        exclusive_owner = get_exclusive_owner(dish)
+    if brand:
+        store_urls = _discover_zomato_store_urls_sync(brand, area, location)
+        for store_url in store_urls[:2]:
+            order_path = store_url.replace("https://www.zomato.com", "")
+            raw_json = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(order_path)}")
+            all_dishes = _extract_zomato_menu_from_html_or_json(raw_json) if raw_json else []
 
-        # 1. Exact Brand Match
-        if brand:
-            brand_parts = [w for w in re.sub(r"[^a-z0-9\s]", "", brand.lower()).split() if len(w) > 1]
-            core_parts = [w for w in brand_parts if w not in GENERIC_FOOD_WORDS] or brand_parts[:1]
-            found_urls = []
+            if not all_dishes:
+                raw_html = z_get(store_url)
+                all_dishes = _extract_zomato_menu_from_html_or_json(raw_html) if raw_html else []
 
-            for sq in [f"{brand} {area}", brand, f"{brand} {location}"]:
-                params = f"q={urllib.parse.quote(sq)}"
-                if city_id:
-                    params += f"&cityId={city_id}&entityType={entity_type}&entityId={entity_id}"
-                suggest_url = f"https://www.zomato.com/webroutes/search/autoSuggest?{params}"
-                raw_suggest = await page.evaluate(
-                    f"""(async () => {{
-                        const r = await fetch("{suggest_url}", {{
-                            credentials: "include",
-                            headers: {{ "accept": "application/json", "x-requested-with": "XMLHttpRequest" }}
-                        }});
-                        return r.ok ? await r.text() : "";
-                    }})()""",
-                    await_promise=True,
-                )
-                suggest_data = json.loads(raw_suggest) if raw_suggest and raw_suggest.strip().startswith("{") else {}
-                _collect_zomato_brand_urls(suggest_data, brand_parts, found_urls)
-                if not found_urls and core_parts:
-                    _collect_zomato_brand_urls(suggest_data, core_parts, found_urls)
-                if found_urls:
-                    break
-
-            chosen_url = None
-            if found_urls:
-                local_matches = [u for u in found_urls if any(tok in u.lower() for tok in area_tokens)]
-                chosen_url = local_matches[0] if local_matches else found_urls[0]
-
-            # Backup: Web search discovery for local Zomato store URL (e.g. /mumbai/dominos-pizza-1-charni-road/order)
-            if not chosen_url:
-                discovered = await asyncio.to_thread(_discover_zomato_store_url_sync, brand, area, location)
-                if discovered:
-                    chosen_url = discovered
-
-            if chosen_url:
-                raw_url = chosen_url.replace("https://www.zomato.com", "").split("?")[0].rstrip("/")
-                raw_url = re.sub(r"/(book|info|menu|reviews|photos|order)$", "", raw_url)
-                order_path = f"{raw_url}/order"
-                full_order_url = f"https://www.zomato.com{order_path}"
-
-                menu_api = f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(order_path)}"
-                raw_menu = await page.evaluate(
-                    f"""(async () => {{
-                        const r = await fetch("{menu_api}", {{
-                            credentials: "include",
-                            headers: {{ "accept": "application/json", "x-requested-with": "XMLHttpRequest" }}
-                        }});
-                        return r.ok ? await r.text() : "";
-                    }})()""",
-                    await_promise=True,
-                )
-                all_dishes = []
-                if raw_menu and raw_menu.strip().startswith("{"):
-                    _extract_zomato_menu_dishes(json.loads(raw_menu), all_dishes)
-
-                if not all_dishes:
-                    await page.get(full_order_url)
-                    await page.sleep(2.5)
-                    for _ in range(3):
-                        await page.evaluate("window.scrollBy(0, 1400)")
-                        await page.sleep(0.5)
-
-                    raw_dom = await page.evaluate("""
-                    (() => {
-                        const out = [];
-                        const seen = new Set();
-                        for (const h of document.querySelectorAll('h3, h4')) {
-                            const name = (h.innerText || "").trim();
-                            if (!name || name.length < 3 || name.length > 90 || seen.has(name)) continue;
-                            let box = h.parentElement;
-                            for (let i = 0; i < 4 && box; i++) {
-                                const m = (box.innerText || "").match(/₹\\s?(\\d+(?:\\.\\d+)?)(?!\\s*(?:off|cashback|save|discount))/i);
-                                if (m) {
-                                    const p = parseFloat(m[1]);
-                                    if (p >= 25 && p <= 2500) {
-                                        seen.add(name);
-                                        out.push({ name, price: p });
-                                        break;
-                                    }
-                                }
-                                box = box.parentElement;
-                            }
-                        }
-                        return JSON.stringify(out);
-                    })()
-                    """)
-                    all_dishes = json.loads(raw_dom) if raw_dom else []
-
-                matches = [{**it, "score": dish_relevance_score(it["name"], dish)} for it in all_dishes if dish_relevance_score(it["name"], dish) > 0]
+            if all_dishes:
+                matches = [
+                    {**it, "score": dish_relevance_score(it["name"], dish)}
+                    for it in all_dishes
+                    if dish_relevance_score(it["name"], dish) > 0
+                ]
                 clean_m = [m for m in matches if not is_unwanted_dish(m["name"], dish)]
                 pool = clean_m if clean_m else matches
                 if pool:
@@ -643,193 +521,68 @@ async def _fetch_zomato_all(page, location: str, area: str, dish: str, brand: st
                         "packaging_fee": 20,
                         "platform_fee": 10,
                         "discount": 0,
-                        "url": build_zomato_order_url(full_order_url, exact_name)
+                        "url": build_zomato_order_url(store_url, exact_name),
                     })
+                    break
 
-        if exclusive_owner:
-            return items
+    # General Zomato discovery if no brand or not exclusive
+    if not get_exclusive_owner(dish) and not items and city_slug in ZOMATO_CITY_IDS:
+        main_cat = get_main_category(dish)
+        q = f'site:zomato.com/{city_slug} "{main_cat}" "{area}"'
+        try:
+            ddg = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(q)}"
+            req = urllib.request.Request(ddg, headers={"User-Agent": BROWSER_UA, "Accept": "text/html"})
+            with urllib.request.urlopen(req, timeout=7) as resp:
+                html_text = resp.read().decode("utf-8", errors="ignore")
+            links = re.findall(r"https?://(?:www\.)?zomato\.com/([a-z0-9\-]+/[a-z0-9\-]+)", html_text, flags=re.I)
+            seen_rest = set()
+            for path in links:
+                low = path.lower()
+                if any(b in low for b in ["/delivery", "/restaurants"]) or not low.startswith(f"{city_slug}/"):
+                    continue
+                slug_part = path.split("/")[1]
+                rest_title = clean_name(re.sub(r"-\d+$", "", slug_part).replace("-", " ").title())
+                if rest_title.lower() in seen_rest:
+                    continue
+                seen_rest.add(rest_title.lower())
+                store_url = f"https://www.zomato.com/{path}/order"
+                raw_html = z_get(store_url)
+                dishes_found = _extract_zomato_menu_from_html_or_json(raw_html)
+                matches = [d for d in dishes_found if dish_relevance_score(d["name"], dish) > 0]
+                if matches:
+                    matches.sort(key=lambda x: x["price"])
+                    best = matches[0]
+                    items.append({
+                        "app": "Zomato",
+                        "restaurant": rest_title,
+                        "dish_name": best["name"],
+                        "base_price": best["price"],
+                        "delivery_fee": 40,
+                        "packaging_fee": 20,
+                        "platform_fee": 10,
+                        "discount": 0,
+                        "url": build_zomato_order_url(store_url, best["name"]),
+                    })
+                if len(items) >= 4:
+                    break
+        except Exception as e:
+            print("Zomato general discovery warning:", e)
 
-        # 2. General Zomato Restaurants
-        sep = "&" if "?" in delivery_url else "?"
-        await page.get(f"{delivery_url}{sep}q={urllib.parse.quote(main_cat)}")
-        await page.sleep(2.5)
-
-        final_url = (await page.evaluate("window.location.href") or "").lower()
-        if not any(tok in final_url for tok in area_tokens) and not any(f"/{c}/" in final_url for c in ZOMATO_CITY_IDS if c in " ".join(area_tokens)):
-            print(f"Zomato redirected to wrong city ({final_url}), skipping fake results.")
-            return items
-
-        for _ in range(2):
-            await page.evaluate("window.scrollBy(0, 850)")
-            await page.sleep(0.7)
-
-        rule = CATEGORY_RULES.get(main_cat, {"allow": [main_cat], "block": []})
-        allow_js = json.dumps(rule["allow"])
-        block_js = json.dumps(rule["block"])
-        cat_js = json.dumps(main_cat)
-
-        raw_gen = await page.evaluate(f"""
-        (() => {{
-            const allowWords = {allow_js};
-            const blockWords = {block_js};
-            const mainCat = {cat_js};
-            const list = [];
-            const seen = new Set();
-
-            for (const h4 of document.querySelectorAll('h4, p[class*="sc-"]')) {{
-                const restName = (h4.innerText || "").trim();
-                if (!restName || restName.includes(",") || restName.includes("₹") || restName.length < 3 || restName.length > 55) continue;
-                const lowName = restName.toLowerCase();
-                if (seen.has(lowName)) continue;
-
-                let card = h4.parentElement;
-                let price = 0;
-                let href = "";
-                let cardText = "";
-
-                for (let i = 0; i < 6 && card; i++) {{
-                    const t = card.innerText || "";
-                    const m = t.match(/₹\\s?(\\d+)(?!\\s*(?:off|cashback|save|discount))/i);
-                    const a = h4.closest('a[href]') || card.querySelector('a[href*="/order"]') || card.querySelector('a[href*="/info"]') || card.closest('a[href]');
-                    if (m && a && a.href) {{
-                        price = parseInt(m[1], 10);
-                        cardText = t.toLowerCase();
-                        if (cardText.includes("for two")) price = Math.round(price / 2);
-                        href = a.href;
-                        break;
-                    }}
-                    card = card.parentElement;
-                }}
-
-                if (!price || price < 35 || price > 1500) continue;
-                if (!href || href.includes("/restaurants?") || href.includes("/delivery?")) continue;
-
-                const nameHasCat = mainCat && lowName.includes(mainCat);
-                if (!nameHasCat) {{
-                    if (blockWords.some(b => lowName.includes(b) || cardText.includes(b))) continue;
-                    if (allowWords.length && !allowWords.some(a => cardText.includes(a))) continue;
-                }}
-
-                seen.add(lowName);
-                list.push({{ restaurant: restName, price: price, url: href }});
-                if (list.length >= 5) break;
-            }}
-            return JSON.stringify(list);
-        }})()
-        """)
-        parsed = json.loads(raw_gen) if raw_gen else []
-        dish_title = clean_name(dish.title())
-
-        for z in parsed:
-            items.append({
-                "app": "Zomato",
-                "restaurant": clean_name(z["restaurant"]),
-                "dish_name": f"{dish_title} (Menu Est.)",
-                "base_price": z["price"],
-                "delivery_fee": 40,
-                "packaging_fee": 20,
-                "platform_fee": 10,
-                "discount": 0,
-                "url": build_zomato_order_url(z["url"], dish_title)
-            })
-    except Exception as e:
-        print("Zomato error:", e)
     return items
 
-# ---------------- MAIN RUNNER ----------------
-def _cleanup_profile_locks():
-    for fname in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
-        fpath = os.path.join(PROFILE_DIR, fname)
-        try:
-            if os.path.lexists(fpath):
-                os.remove(fpath)
-        except Exception:
-            pass
-
-async def _run_nodriver(dish: str, location: str, brand: str = "", lat=None, lng=None, area: str = ""):
+# ---------------- MAIN PARALLEL RUNNER ----------------
+async def fetch_all_prices(dish: str, location: str, brand: str = "", lat=None, lng=None, area: str = ""):
     if lat is None or lng is None:
         return []
 
-    results = []
-    seen_keys = set()
-    raw_city_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
-    browser = None
+    swiggy_task = asyncio.to_thread(_fetch_swiggy_sync, dish, location, brand, lat, lng, area or location)
+    zomato_task = asyncio.to_thread(_fetch_zomato_sync, dish, location, brand, area or location)
 
-    def add_unique(items):
-        for it in items:
-            if not it:
-                continue
-            key = (it["app"], norm_brand(it["restaurant"]), it["dish_name"].lower())
-            if key not in seen_keys:
-                seen_keys.add(key)
-                results.append(it)
+    swiggy_res, zomato_res = await asyncio.gather(swiggy_task, zomato_task)
+    combined = (swiggy_res or []) + (zomato_res or [])
 
-    try:
-        os.makedirs(PROFILE_DIR, exist_ok=True)
-        _cleanup_profile_locks()
-
-        is_linux = sys.platform.startswith("linux")
-        start_kwargs = {
-            "headless": False,
-            "user_data_dir": PROFILE_DIR,
-        }
-        if is_linux:
-            start_kwargs["sandbox"] = False
-            start_kwargs["browser_args"] = [
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-gpu",
-                "--disable-blink-features=AutomationControlled",
-                "--window-size=1280,800",
-            ]
-
-        browser = await uc.start(**start_kwargs)
-
-        # 1. SWIGGY LIVE
-        page = await browser.get("https://www.swiggy.com/")
-        await page.sleep(2.5)
-        await _set_swiggy_location_cookies(page, lat, lng, area or location)
-
-        if brand:
-            clean_q = get_short_brand_query(brand, dish)
-            data_b = await _fetch_swiggy_api(browser, page, lat, lng, clean_q)
-            if data_b and not is_swiggy_unserviceable(data_b):
-                cand_b = []
-                extract_swiggy_candidates(data_b, cand_b, raw_city_slug, lat, lng)
-                add_unique(pick_swiggy_items(cand_b, dish, brand=brand, limit=3))
-
-        data_g = await _fetch_swiggy_api(browser, page, lat, lng, dish)
-        if data_g and not is_swiggy_unserviceable(data_g):
-            cand_g = []
-            extract_swiggy_candidates(data_g, cand_g, raw_city_slug, lat, lng)
-            add_unique(pick_swiggy_items(cand_g, dish, brand=brand, limit=6))
-
-        # 2. ZOMATO LIVE
-        z_items = await _fetch_zomato_all(page, location, area or location, dish, brand)
-        add_unique(z_items)
-
-        counts = {
-            "Swiggy": sum(1 for r in results if r["app"] == "Swiggy"),
-            "Zomato": sum(1 for r in results if r["app"] == "Zomato"),
-        }
-        print(f"Live results ({area or location} @ {lat},{lng}):", counts)
-
-    except Exception as e:
-        print("nodriver main error:", e)
-    finally:
-        if browser:
-            try:
-                browser.stop()
-            except Exception:
-                pass
-        _cleanup_profile_locks()
-
-    return results
-
-def _thread_wrapper(dish: str, location: str, brand: str, lat, lng, area: str):
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
-    return asyncio.run(_run_nodriver(dish, location, brand, lat, lng, area))
-
-async def fetch_all_prices(dish: str, location: str, brand: str = "", lat=None, lng=None, area: str = ""):
-    return await asyncio.to_thread(_thread_wrapper, dish, location, brand, lat, lng, area)
+    print(
+        f"Live HTTP results ({area or location} @ {lat},{lng}): "
+        f"Swiggy={len(swiggy_res or [])}, Zomato={len(zomato_res or [])}"
+    )
+    return combined
