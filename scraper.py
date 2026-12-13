@@ -15,6 +15,15 @@ ZOMATO_CITY_IDS = {
     "ahmedabad": 11, "indore": 14, "surat": 38,
 }
 
+# Nearby localities map so Zomato finds exact neighborhood stores (e.g. Girgaon -> Charni Road / Opera House)
+NEIGHBORHOOD_HINTS = {
+    "girgaon": ["charni-road", "girgaon", "girgaum", "opera-house", "marine-lines", "grant-road"],
+    "chowpatty": ["charni-road", "girgaon", "girgaum", "marine-lines", "walkeshwar"],
+    "csmt": ["fort", "csmt", "churchgate", "marine-lines", "colaba"],
+    "bandra": ["bandra-west", "bandra-east", "khar", "pali-hill"],
+    "andheri": ["andheri-west", "andheri-east", "lokhandwala", "versova"],
+}
+
 ADDON_KEYWORDS = [
     "+", "combo", "meal", "with ", "pack of", "set of", "puff",
     "fries", "coke", "pepsi", "drink", "beverage", "feast",
@@ -406,75 +415,31 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
 
     return results
 
-# ---------------- 2. ZOMATO DIRECT WEBROUTES + BING DISCOVERY ----------------
-def _collect_zomato_urls_from_json(obj, brand_parts, found):
-    if isinstance(obj, dict):
-        for k in ("orderUrl", "resUrl", "url", "clickUrl", "pageUrl"):
-            val = obj.get(k)
-            if isinstance(val, str) and "/" in val:
-                low = val.lower()
-                if all(p in low for p in brand_parts) and "/delivery" not in low and "/restaurants" not in low:
-                    clean = val if val.startswith("http") else f"https://www.zomato.com{val}"
-                    clean = clean.split("?")[0].split("#")[0].rstrip("/")
-                    clean = re.sub(r"/(info|book|menu|reviews|photos|order)$", "", clean) + "/order"
-                    if clean not in found:
-                        found.append(clean)
-        for v in obj.values():
-            _collect_zomato_urls_from_json(v, brand_parts, found)
-    elif isinstance(obj, list):
-        for it in obj:
-            _collect_zomato_urls_from_json(it, brand_parts, found)
+# ---------------- 2. ZOMATO DIRECT PAGES & SLUG ENGINE ----------------
+def _expand_locality_slugs(area: str) -> list:
+    low = (area or "").lower()
+    slugs = []
+    for key, hints in NEIGHBORHOOD_HINTS.items():
+        if key in low:
+            for h in hints:
+                if h not in slugs:
+                    slugs.append(h)
+    clean_s = re.sub(r"[^a-z0-9]+", "-", low).strip("-")
+    if clean_s and clean_s not in slugs:
+        slugs.append(clean_s)
+    for w in clean_s.split("-"):
+        if len(w) > 3 and w not in slugs:
+            slugs.append(w)
+    return slugs
 
-def _discover_zomato_store_urls_bing(brand: str, area: str, city: str) -> list:
-    """Fast Bing search fallback for exact Zomato restaurant /order URL (works cleanly on Render IPs)."""
-    city_slug = re.sub(r"[^a-z0-9]+", "-", (city or "").lower().strip()).strip("-")
-    brand_words = [w for w in re.sub(r"[^a-z0-9\s]", "", brand.lower()).split() if len(w) > 1]
-    area_words = [w for w in re.sub(r"[^a-z0-9\s]", "", area.lower()).split() if len(w) > 2]
-
-    queries = [
-        f'site:zomato.com/{city_slug} "{brand}" "{area}"',
-        f'site:zomato.com/{city_slug} "{brand}" {city}',
-    ]
-    found = []
-    for q in queries:
-        try:
-            url = f"https://www.bing.com/search?q={urllib.parse.quote(q)}&count=8"
-            req = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": BROWSER_UA,
-                    "Accept": "text/html,application/xhtml+xml",
-                    "Accept-Encoding": "gzip",
-                    "Accept-Language": "en-IN,en;q=0.9",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                html_text = _read_resp_text(resp)
-
-            matches = re.findall(
-                r"https?://(?:www\.)?zomato\.com/([a-z0-9\-]+/[a-z0-9\-]+)(?:/(?:order|info|menu))?",
-                html_text,
-                flags=re.I,
-            )
-            scored = []
-            for path in matches:
-                low = path.lower()
-                if any(bad in low for bad in ["/delivery", "/restaurants", "/ncr/"]):
-                    continue
-                if city_slug and not low.startswith(f"{city_slug}/"):
-                    continue
-                if all(bw in low for bw in brand_words[:2]):
-                    score = sum(1 for aw in area_words if aw in low)
-                    full = f"https://www.zomato.com/{path}/order"
-                    if full not in [u for _, u in scored]:
-                        scored.append((score, full))
-            if scored:
-                scored.sort(key=lambda x: -x[0])
-                found.extend([u for _, u in scored[:3]])
-                break
-        except Exception as e:
-            print("Zomato Bing discovery warning:", e)
-    return found
+def _brand_slug_variants(brand: str) -> list:
+    raw = re.sub(r"[^a-z0-9\s]", "", (brand or "").lower()).strip()
+    s1 = re.sub(r"\s+", "-", raw)
+    variants = [s1] if s1 else []
+    no_generic = re.sub(r"-(pizza|burgers|burger|biryani|coffee)$", "", s1)
+    if no_generic and no_generic not in variants:
+        variants.append(no_generic)
+    return variants
 
 def _extract_zomato_menu_from_html_or_json(text: str) -> list:
     dishes = []
@@ -489,7 +454,7 @@ def _extract_zomato_menu_from_html_or_json(text: str) -> list:
             dishes.append({"name": name, "price": price})
 
     # 2. HTML <h3>Dish Name</h3> ... ₹Price blocks
-    for m in re.finditer(r"<h3[^>]*>(.*?)</h3>(.{0,600})", text, flags=re.S | re.I):
+    for m in re.finditer(r"<h3[^>]*>(.*?)</h3>(.{0,650})", text, flags=re.S | re.I):
         raw_name = re.sub(r"<[^>]+>", " ", m.group(1))
         name = clean_name(raw_name)
         if not name or len(name) < 3 or len(name) > 90 or name in seen:
@@ -508,8 +473,10 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str):
     items = []
     opener = _make_opener()
     city_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
-    city_id = ZOMATO_CITY_IDS.get(city_slug)
-    area_tokens = [w for w in re.sub(r"[^a-z0-9\s]", "", f"{area} {location}".lower()).split() if len(w) > 2]
+    if not city_slug:
+        return items
+
+    locality_slugs = _expand_locality_slugs(area)
 
     def z_get(url: str, is_api: bool = False) -> str:
         headers = {
@@ -517,7 +484,7 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str):
             "Accept": "application/json, text/plain, */*" if is_api else "text/html,application/xhtml+xml,*/*",
             "Accept-Encoding": "gzip",
             "Accept-Language": "en-IN,en;q=0.9",
-            "Referer": f"https://www.zomato.com/{city_slug}/delivery" if city_slug else "https://www.zomato.com/",
+            "Referer": f"https://www.zomato.com/{city_slug}/delivery",
         }
         if is_api:
             headers["x-requested-with"] = "XMLHttpRequest"
@@ -525,48 +492,49 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str):
         try:
             with opener.open(req, timeout=6) as resp:
                 return _read_resp_text(resp)
-        except Exception as e:
-            print(f"Zomato HTTP warning ({url[:65]}):", e)
+        except Exception:
             return ""
 
-    # Warm session cookie on Zomato city page
-    if city_slug:
-        z_get(f"https://www.zomato.com/{city_slug}/delivery")
+    # Step 1: Collect candidate Zomato restaurant URLs directly from Zomato's own locality & delivery pages
+    candidate_urls = []
+    pages_to_scan = [
+        f"https://www.zomato.com/{city_slug}/delivery?q={urllib.parse.quote(brand or dish)}",
+    ]
+    for loc_s in locality_slugs[:2]:
+        pages_to_scan.append(f"https://www.zomato.com/{city_slug}/{loc_s}-restaurants")
 
+    for page_url in pages_to_scan:
+        html = z_get(page_url, is_api=False)
+        if not html:
+            continue
+        for m in re.finditer(rf'["\'](/{city_slug}/[a-z0-9\-]+)(?:/(?:order|info|menu))?["\']', html, flags=re.I):
+            path = m.group(1).lower()
+            if any(bad in path for bad in ["/delivery", "/restaurants", "/dine-out", "/nightlife", "/collection"]):
+                continue
+            full = f"https://www.zomato.com{path}/order"
+            if full not in candidate_urls:
+                candidate_urls.append(full)
+
+    # Step 2: For branded queries, also construct direct Zomato outlet slug probes (e.g. /mumbai/dominos-pizza-1-charni-road/order)
     if brand:
-        brand_parts = [w for w in re.sub(r"[^a-z0-9\s]", "", brand.lower()).split() if len(w) > 1]
-        core_parts = [w for w in brand_parts if w not in GENERIC_FOOD_WORDS] or brand_parts[:1]
-        store_urls = []
+        b_variants = _brand_slug_variants(brand)
+        probe_urls = []
+        for bv in b_variants[:2]:
+            for loc_s in locality_slugs[:3]:
+                for suffix in ("", "-1", "-2"):
+                    u = f"https://www.zomato.com/{city_slug}/{bv}{suffix}-{loc_s}/order"
+                    if u not in probe_urls and u not in candidate_urls:
+                        probe_urls.append(u)
 
-        # Step A: Zomato's own autoSuggest API
-        for sq in [f"{brand} {area}", brand]:
-            params = f"q={urllib.parse.quote(sq)}"
-            if city_id:
-                params += f"&cityId={city_id}&entityType=city&entityId={city_id}"
-            raw_sug = z_get(f"https://www.zomato.com/webroutes/search/autoSuggest?{params}", is_api=True)
-            if raw_sug and raw_sug.strip().startswith("{"):
-                try:
-                    sug_json = json.loads(raw_sug)
-                    _collect_zomato_urls_from_json(sug_json, brand_parts, store_urls)
-                    if not store_urls:
-                        _collect_zomato_urls_from_json(sug_json, core_parts, store_urls)
-                except Exception:
-                    pass
-            if store_urls:
-                break
+        # Filter scanned URLs matching brand first, then add direct probes
+        brand_matched = [u for u in candidate_urls if any(bv in u for bv in b_variants)]
+        brand_matched.sort(key=lambda u: -sum(1 for ls in locality_slugs if ls in u))
+        ordered_urls = brand_matched + probe_urls
 
-        # Step B: Bing search discovery if autoSuggest returned empty
-        if not store_urls:
-            store_urls = _discover_zomato_store_urls_bing(brand, area, location)
-
-        # Prioritize store URL matching local area tokens (e.g. charni-road / girgaon)
-        if store_urls:
-            store_urls.sort(key=lambda u: -sum(1 for tok in area_tokens if tok in u.lower()))
-
-        for store_url in store_urls[:2]:
+        for store_url in ordered_urls[:6]:
             order_path = store_url.replace("https://www.zomato.com", "")
-            raw_json = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(order_path)}", is_api=True)
-            all_dishes = _extract_zomato_menu_from_html_or_json(raw_json) if raw_json else []
+            raw_data = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(order_path)}", is_api=True)
+            all_dishes = _extract_zomato_menu_from_html_or_json(raw_data) if raw_data else []
 
             if not all_dishes:
                 raw_html = z_get(store_url, is_api=False)
@@ -597,12 +565,10 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str):
                     })
                     break
 
-    # General Zomato discovery when no brand specified (or non-exclusive dish)
-    if not get_exclusive_owner(dish) and not items and city_slug in ZOMATO_CITY_IDS:
-        main_cat = get_main_category(dish)
-        store_urls = _discover_zomato_store_urls_bing(main_cat, area, location)
+    # Step 3: General restaurant discovery when no brand specified
+    if not get_exclusive_owner(dish) and not items and candidate_urls:
         seen_rest = set()
-        for store_url in store_urls[:3]:
+        for store_url in candidate_urls[:4]:
             slug_part = store_url.replace("https://www.zomato.com/", "").split("/")[1]
             rest_title = clean_name(re.sub(r"-\d+$", "", slug_part).replace("-", " ").title())
             if rest_title.lower() in seen_rest:
