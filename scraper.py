@@ -7,6 +7,7 @@ import random
 import re
 import urllib.parse
 import urllib.request
+from curl_cffi import requests as curl_requests
 
 ZOMATO_CITY_IDS = {
     "mumbai": 3, "delhi": 1, "ncr": 1, "kolkata": 2,
@@ -415,7 +416,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
 
     return results
 
-# ---------------- 2. ZOMATO DIRECT PAGES & SLUG ENGINE ----------------
+# ---------------- 2. ZOMATO CURL_CFFI (CHROME TLS) ENGINE ----------------
 def _expand_locality_slugs(area: str) -> list:
     low = (area or "").lower()
     slugs = []
@@ -471,31 +472,32 @@ def _extract_zomato_menu_from_html_or_json(text: str) -> list:
 
 def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str):
     items = []
-    opener = _make_opener()
     city_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
     if not city_slug:
         return items
 
     locality_slugs = _expand_locality_slugs(area)
+    session = curl_requests.Session(impersonate="chrome")
 
     def z_get(url: str, is_api: bool = False) -> str:
         headers = {
-            "User-Agent": BROWSER_UA,
             "Accept": "application/json, text/plain, */*" if is_api else "text/html,application/xhtml+xml,*/*",
-            "Accept-Encoding": "gzip",
             "Accept-Language": "en-IN,en;q=0.9",
             "Referer": f"https://www.zomato.com/{city_slug}/delivery",
         }
         if is_api:
             headers["x-requested-with"] = "XMLHttpRequest"
-        req = urllib.request.Request(url, headers=headers)
         try:
-            with opener.open(req, timeout=6) as resp:
-                return _read_resp_text(resp)
-        except Exception:
+            r = session.get(url, headers=headers, timeout=7)
+            if r.status_code != 200:
+                print(f"Zomato status {r.status_code} for {url[:70]}")
+                return ""
+            return r.text
+        except Exception as e:
+            print(f"Zomato curl error ({url[:60]}):", e)
             return ""
 
-    # Step 1: Collect candidate Zomato restaurant URLs directly from Zomato's own locality & delivery pages
+    # Step 1: Warm session & collect candidate Zomato restaurant URLs
     candidate_urls = []
     pages_to_scan = [
         f"https://www.zomato.com/{city_slug}/delivery?q={urllib.parse.quote(brand or dish)}",
@@ -515,7 +517,7 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str):
             if full not in candidate_urls:
                 candidate_urls.append(full)
 
-    # Step 2: For branded queries, also construct direct Zomato outlet slug probes (e.g. /mumbai/dominos-pizza-1-charni-road/order)
+    # Step 2: Branded queries + direct outlet slug probes (e.g. /mumbai/dominos-pizza-1-charni-road/order)
     if brand:
         b_variants = _brand_slug_variants(brand)
         probe_urls = []
@@ -526,7 +528,6 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str):
                     if u not in probe_urls and u not in candidate_urls:
                         probe_urls.append(u)
 
-        # Filter scanned URLs matching brand first, then add direct probes
         brand_matched = [u for u in candidate_urls if any(bv in u for bv in b_variants)]
         brand_matched.sort(key=lambda u: -sum(1 for ls in locality_slugs if ls in u))
         ordered_urls = brand_matched + probe_urls
