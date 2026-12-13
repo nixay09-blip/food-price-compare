@@ -23,12 +23,34 @@ EXCLUSIVE_DISH_BRANDS = {
     "indie tandoori": "domino",
 }
 
+CANONICAL_BRAND_ALIASES = {
+    "mcdonald": ["mcdonald", "mcdonalds", "mcdelivery"],
+    "domino": ["domino", "dominos"],
+    "la pinoz": ["la pinoz", "lapinoz", "la pino"],
+    "wendy": ["wendy", "wendys"],
+    "good flippin": ["good flippin", "good flippins"],
+    "wow momo": ["wow momo", "wow momos"],
+}
+
 def normalize_brand(name: str) -> str:
     name = (name or "").lower().strip()
     name = re.sub(r"[^a-z0-9\s]", "", name)
     for word in ["restaurant", "cafe", "kitchen", "india", "pure veg"]:
         name = re.sub(rf"\b{word}\b", "", name)
     return " ".join(name.split())
+
+def canonical_brand_key(name: str) -> str:
+    norm = normalize_brand(name)
+    if not norm:
+        return ""
+    for canonical, variants in CANONICAL_BRAND_ALIASES.items():
+        for v in variants:
+            if norm == v or norm.startswith(v + " "):
+                return canonical
+    core_words = [w for w in norm.split() if w not in GENERIC_FOOD_WORDS]
+    if core_words:
+        return " ".join(core_words)
+    return norm
 
 def get_exclusive_owner(dish_name: str) -> str:
     low = (dish_name or "").lower()
@@ -46,6 +68,11 @@ def is_brand_match(rest_name: str, target_brand: str) -> bool:
     if t in r:
         return True
 
+    r_canon = canonical_brand_key(rest_name)
+    t_canon = canonical_brand_key(target_brand)
+    if r_canon and t_canon and (t_canon == r_canon or t_canon in r_canon):
+        return True
+
     t_core = [w for w in t.split() if w not in GENERIC_FOOD_WORDS and len(w) > 2]
     if not t_core:
         return r == t
@@ -55,11 +82,17 @@ def is_brand_match(rest_name: str, target_brand: str) -> bool:
 
     return all(w in r or (w.endswith("s") and w[:-1] in r) for w in t_core)
 
+def _safe_float(val, default: float = 0.0) -> float:
+    try:
+        return float(val) if val is not None else default
+    except (TypeError, ValueError):
+        return default
+
 def calculate_best_deal(raw_items: list, target_brand: str = ""):
     processed = []
 
     for item in raw_items:
-        base = float(item.get("base_price", 0))
+        base = _safe_float(item.get("base_price"), 0.0)
         if base <= 0:
             continue
 
@@ -68,18 +101,23 @@ def calculate_best_deal(raw_items: list, target_brand: str = ""):
         if owner and owner not in normalize_brand(item.get("restaurant", "")):
             continue
 
-        delivery = float(item.get("delivery_fee", 0))
-        packaging = float(item.get("packaging_fee", 0))
-        platform = float(item.get("platform_fee", 0))
-        discount = float(item.get("discount", 0))
+        delivery = _safe_float(item.get("delivery_fee"), 0.0)
+        packaging = _safe_float(item.get("packaging_fee"), 0.0)
+        platform = _safe_float(item.get("platform_fee"), 0.0)
+        discount = _safe_float(item.get("discount"), 0.0)
         gst = round(base * 0.05, 2)
-        final_price = round(max(0, base + delivery + packaging + platform + gst - discount), 2)
+        final_price = round(max(0.0, base + delivery + packaging + platform + gst - discount), 2)
 
         processed.append({
             **item,
+            "base_price": base,
+            "delivery_fee": delivery,
+            "packaging_fee": packaging,
+            "platform_fee": platform,
+            "discount": discount,
             "gst": gst,
             "final_price": final_price,
-            "brand_key": normalize_brand(item.get("restaurant", ""))
+            "brand_key": canonical_brand_key(item.get("restaurant", ""))
         })
 
     processed.sort(key=lambda x: x["final_price"])
