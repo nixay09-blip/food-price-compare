@@ -79,7 +79,7 @@ POPULAR_DISHES = [
 POPULAR_BRANDS = [
     {"name": "Burger King", "tag": "Burgers", "aliases": ["bk", "burgerking"], "direct_url": "https://www.burgerking.in/"},
     {"name": "McDonald's", "tag": "Burgers", "aliases": ["mcd", "mcdonalds", "mcdelivery"], "direct_url": "https://www.mcdelivery.co.in/"},
-    {"name": "Domino's Pizza", "tag": "Pizza", "aliases": ["dominos", "domino"], "direct_url": "https://pizzaonline.dominos.co.in/"},
+    {"name": "Domino's Pizza", "tag": "Pizza", "aliases": ["dominos", "domino"], "direct_url": "https://www.dominos.co.in/"},
     {"name": "Pizza Hut", "tag": "Pizza", "aliases": ["pizzahut"], "direct_url": "https://www.pizzahut.co.in/"},
     {"name": "KFC", "tag": "Burgers & Chicken", "aliases": ["kfc"], "direct_url": "https://online.kfc.co.in/"},
     {"name": "Subway", "tag": "Subs & Salads", "aliases": ["subway"], "direct_url": ""},
@@ -131,14 +131,6 @@ SERVICEABLE_HUBS = [
     {"label": "Park Street", "sublabel": "Kolkata, West Bengal · 700016", "city": "Kolkata", "pin": "700016", "kw": "park street salt lake", "lat": 22.5513, "lng": 88.3526},
 ]
 
-SERVICEABLE_CITIES = {
-    "mumbai", "thane", "navi mumbai", "palghar", "vasai", "virar", "boisar", "vapi", "valsad",
-    "pune", "ahmedabad", "surat", "vadodara", "rajkot", "bengaluru", "bangalore",
-    "delhi", "new delhi", "gurugram", "gurgaon", "noida", "ghaziabad", "faridabad",
-    "hyderabad", "secunderabad", "chennai", "kolkata", "jaipur", "indore", "bhopal",
-    "lucknow", "kanpur", "nagpur", "nashik", "aurangabad", "chandigarh", "kochi", "coimbatore"
-}
-
 METRO_QUICK_CITIES = {
     "mumbai", "thane", "navi mumbai", "pune", "delhi", "new delhi",
     "gurugram", "gurgaon", "noida", "ghaziabad", "faridabad",
@@ -165,7 +157,7 @@ def _http_get_json(url: str, timeout: int = 4):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "FoodCompareIndia/1.0 (local dev)",
+            "User-Agent": "FoodCompareIndia/1.1 (contact@foodpc.vercel.app)",
             "Accept": "application/json",
         },
     )
@@ -233,6 +225,7 @@ def _search_indian_locations_sync(query: str):
     results = []
     seen = set()
 
+    # 1. Instant match from popular hubs
     for hub in SERVICEABLE_HUBS:
         haystack = f"{hub['label']} {hub['sublabel']} {hub['city']} {hub['pin']} {hub['kw']}".lower()
         if ql in haystack:
@@ -241,7 +234,8 @@ def _search_indian_locations_sync(query: str):
                 seen.add(key)
                 results.append(hub)
 
-    if len(results) < 6:
+    # 2. All-India Photon search (no restrictive city whitelist!)
+    if len(results) < 8:
         try:
             encoded = urllib.parse.quote(q)
             photon_url = f"https://photon.komoot.io/api/?q={encoded}&limit=10&bbox=68.1,6.5,97.4,35.7&lang=en"
@@ -250,23 +244,17 @@ def _search_indian_locations_sync(query: str):
                 props = feat.get("properties", {})
                 if props.get("countrycode", "IN").upper() != "IN":
                     continue
-                osm_val = (props.get("osm_value") or "").lower()
-                if osm_val in {"administrative", "county", "state", "region"}:
-                    continue
-
                 coords = feat.get("geometry", {}).get("coordinates", [])
                 if len(coords) < 2:
                     continue
                 lng, lat = float(coords[0]), float(coords[1])
 
-                name = _clean_admin_name(props.get("name") or props.get("locality") or props.get("city") or "")
+                name = _clean_admin_name(props.get("name") or props.get("locality") or props.get("city") or props.get("postcode") or "")
                 city = _clean_admin_name(props.get("city") or props.get("town") or props.get("county") or props.get("district") or name)
                 state = _clean_admin_name(props.get("state") or "")
                 postcode = props.get("postcode") or ""
 
                 if not name:
-                    continue
-                if not ((city.lower() in SERVICEABLE_CITIES) or (name.lower() in SERVICEABLE_CITIES)):
                     continue
 
                 sub_parts = [p for p in [city if city.lower() != name.lower() else "", state, postcode] if p]
@@ -282,12 +270,52 @@ def _search_indian_locations_sync(query: str):
                     "lat": round(lat, 5),
                     "lng": round(lng, 5),
                 })
-                if len(results) >= 6:
+                if len(results) >= 8:
                     break
         except Exception as e:
             print("Photon suggest fallback:", e)
 
-    return results[:6]
+    # 3. Nominatim fallback (especially great for 6-digit Indian pincodes & smaller towns)
+    if len(results) < 4:
+        try:
+            encoded = urllib.parse.quote(q)
+            nom_url = f"https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&addressdetails=1&limit=5&q={encoded}"
+            data = _http_get_json(nom_url, timeout=4)
+            for item in data:
+                addr = item.get("address", {})
+                name = _clean_admin_name(
+                    addr.get("suburb")
+                    or addr.get("neighbourhood")
+                    or addr.get("village")
+                    or addr.get("town")
+                    or addr.get("city")
+                    or item.get("display_name", "").split(",")[0]
+                )
+                city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or addr.get("county") or name)
+                state = _clean_admin_name(addr.get("state") or "")
+                postcode = addr.get("postcode") or ""
+
+                if not name:
+                    continue
+                key = f"{name.lower()}|{city.lower()}"
+                if key in seen:
+                    continue
+                seen.add(key)
+
+                sub_parts = [p for p in [city if city.lower() != name.lower() else "", state, postcode] if p]
+                results.append({
+                    "label": name,
+                    "sublabel": ", ".join(sub_parts) or "India",
+                    "city": city,
+                    "lat": round(float(item["lat"]), 5),
+                    "lng": round(float(item["lon"]), 5),
+                })
+                if len(results) >= 8:
+                    break
+        except Exception as e:
+            print("Nominatim suggest fallback:", e)
+
+    return results[:8]
 
 def _reverse_geocode_sync(lat: float, lng: float):
     try:
@@ -337,7 +365,7 @@ def get_direct_options(dish: str, brand: str, location: str):
                 break
 
     if "pizza" in d_low:
-        add_opt("Domino's Pizza Official", "Direct store delivery & official menu prices", "https://pizzaonline.dominos.co.in/")
+        add_opt("Domino's Pizza Official", "Direct store delivery & official menu prices", "https://www.dominos.co.in/")
         if is_metro:
             add_opt("EatClub (MOJO Pizza)", "Flat member discounts", "https://eatclub.in/")
     elif "burger" in d_low or "tikki" in d_low or "whopper" in d_low:
