@@ -17,11 +17,14 @@ ZOMATO_CITY_IDS = {
 }
 
 NEIGHBORHOOD_HINTS = {
+    "juhu": ["juhu", "vile-parle-east", "vile-parle-west", "santacruz-west", "khar-west", "andheri-west"],
+    "vile parle": ["vile-parle-east", "vile-parle-west", "juhu", "santacruz-east", "andheri-east"],
     "girgaon": ["charni-road", "girgaon", "girgaum", "opera-house", "marine-lines", "grant-road"],
     "chowpatty": ["charni-road", "girgaon", "girgaum", "marine-lines", "walkeshwar"],
     "csmt": ["fort", "csmt", "churchgate", "marine-lines", "colaba"],
-    "bandra": ["bandra-west", "bandra-east", "khar", "pali-hill"],
-    "andheri": ["andheri-west", "andheri-east", "lokhandwala", "versova"],
+    "bandra": ["bandra-west", "bandra-east", "khar", "khar-west", "pali-hill"],
+    "andheri": ["andheri-west", "andheri-east", "lokhandwala", "versova", "juhu"],
+    "palghar": ["palghar", "mahim-road", "vevoor"],
 }
 
 ADDON_KEYWORDS = [
@@ -222,7 +225,7 @@ def _read_resp_text(resp) -> str:
             pass
     return raw_bytes.decode("utf-8", errors="ignore")
 
-# ---------------- 1. SWIGGY NEAREST OUTLET ENGINE ----------------
+# ---------------- 1. SWIGGY DELIVERABLE & NEAREST OUTLET ENGINE ----------------
 def is_swiggy_unserviceable(data: dict) -> bool:
     if not isinstance(data, dict):
         return True
@@ -264,10 +267,18 @@ def extract_swiggy_candidates(obj, candidates, raw_city_slug: str, user_lat=None
                 price = round(raw_price / 100, 2)
                 if price > 0:
                     rest_info = current_rest or {}
+
+                    # Strict delivery area & open check so "outside delivery area" outlets never appear
                     if rest_info.get("availability", {}).get("opened") is False:
+                        return
+                    if rest_info.get("unserviceable") is True:
                         return
 
                     sla = rest_info.get("sla") if isinstance(rest_info.get("sla"), dict) else {}
+                    serviceability = str(sla.get("serviceability") or "").upper()
+                    if serviceability and serviceability != "SERVICEABLE":
+                        return
+
                     travel_km = sla.get("lastMileTravel")
                     dist_km = float(travel_km) if isinstance(travel_km, (int, float)) and travel_km > 0 else 99.0
 
@@ -325,7 +336,6 @@ def pick_swiggy_items(candidates: list, dish: str, brand: str = "", limit: int =
             ]
 
         if brand_pool:
-            # Sort by CLOSEST outlet first, then dish relevance, then price
             brand_pool.sort(key=lambda x: (round(x.get("distance_km", 99.0), 1), -dish_relevance_score(x["dish_name"], dish), x["base_price"]))
             best_b = brand_pool[0]
             seen_brands.add(norm_brand(best_b.get("raw_restaurant", best_b["restaurant"])))
@@ -477,8 +487,7 @@ def _walk_zomato_json(obj, dishes: list, seen: set):
 
 def _collect_zomato_outlets_from_json(obj, city_slug: str, out_list: list, seen_urls: set):
     if isinstance(obj, dict):
-        # Extract restaurant info + URL + coordinates if present
-        res_url = obj.get("orderUrl") or obj.get("resUrl") or obj.get("url") or obj.get("clickUrl") or ""
+        res_url = obj.get("orderUrl") or obj.get("resUrl") or obj.get("url") or obj.get("clickUrl") or obj.get("pageUrl") or ""
         if isinstance(res_url, str) and f"/{city_slug}/" in res_url.lower():
             low = res_url.lower()
             if not any(bad in low for bad in ["/delivery", "/restaurants", "/dine-out", "/nightlife", "/collection"]):
@@ -566,7 +575,10 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
         except Exception:
             return ""
 
-    # Step 1: Resolve Zomato exact GPS location context (lat/lng -> cityId, entityId, entityType)
+    # Warm Zomato session cookies
+    z_get(f"https://www.zomato.com/{city_slug}/delivery", is_api=False)
+
+    # Step 1: Resolve Zomato exact GPS location context
     city_id = ZOMATO_CITY_IDS.get(city_slug)
     entity_id = city_id
     entity_type = "city"
@@ -591,10 +603,10 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
             except Exception:
                 pass
 
-    # Step 2: Query Zomato's GPS-aware autoSuggest API for the nearest outlets
     discovered_outlets = []
     seen_urls = set()
 
+    # Step 2: Query Zomato's GPS-aware autoSuggest API + JSON getPage delivery search
     search_terms = [brand, f"{brand} {area}"] if brand else [dish, get_main_category(dish)]
     for sq in [s.strip() for s in search_terms if s.strip()]:
         params = f"q={urllib.parse.quote(sq)}"
@@ -611,33 +623,34 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
         if discovered_outlets:
             break
 
-    # Step 3: Also scan Zomato locality/delivery pages for additional nearby outlets
-    pages_to_scan = [
-        f"https://www.zomato.com/{city_slug}/delivery?q={urllib.parse.quote(brand or dish)}",
-    ]
-    for loc_s in locality_slugs[:2]:
-        pages_to_scan.append(f"https://www.zomato.com/{city_slug}/{loc_s}-restaurants")
+    # Step 3: Fetch Zomato JSON search page (/webroutes/getPage?page_url=/mumbai/delivery?q=...)
+    q_param = urllib.parse.quote(brand or dish)
+    gp_search = z_get(
+        f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(f'/{city_slug}/delivery?q={q_param}')}",
+        is_api=True,
+    )
+    if gp_search and gp_search.strip().startswith("{"):
+        try:
+            _collect_zomato_outlets_from_json(json.loads(gp_search), city_slug, discovered_outlets, seen_urls)
+        except Exception:
+            pass
 
-    for page_url in pages_to_scan:
-        html = z_get(page_url, is_api=False)
-        if not html:
-            continue
-        for m in re.finditer(rf'["\'](/{city_slug}/[a-z0-9\-]+)(?:/(?:order|info|menu))?["\']', html, flags=re.I):
-            path = m.group(1).lower()
-            if any(bad in path for bad in ["/delivery", "/restaurants", "/dine-out", "/nightlife", "/collection"]):
-                continue
-            full = f"https://www.zomato.com{path}/order"
-            if full not in seen_urls:
-                seen_urls.add(full)
-                discovered_outlets.append({"url": full, "name": "", "lat": None, "lng": None})
+    for loc_s in locality_slugs[:2]:
+        gp_loc = z_get(
+            f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(f'/{city_slug}/{loc_s}-restaurants?q={q_param}')}",
+            is_api=True,
+        )
+        if gp_loc and gp_loc.strip().startswith("{"):
+            try:
+                _collect_zomato_outlets_from_json(json.loads(gp_loc), city_slug, discovered_outlets, seen_urls)
+            except Exception:
+                pass
 
     def outlet_proximity_score(outlet_dict) -> tuple:
         u = outlet_dict["url"].lower()
-        # 1. GPS distance if available
         gps_dist = 99.0
         if lat is not None and lng is not None and outlet_dict.get("lat") and outlet_dict.get("lng"):
             gps_dist = round(_haversine_km(lat, lng, outlet_dict["lat"], outlet_dict["lng"]), 2)
-        # 2. Locality slug match bonus (earlier in locality_slugs = closer)
         loc_rank = 50
         for idx_l, ls in enumerate(locality_slugs):
             if ls in u:
@@ -653,8 +666,8 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
 
         probe_urls = []
         for bv in b_variants[:2]:
-            for loc_s in locality_slugs[:3]:
-                for suffix in ("", "-1", "-2"):
+            for loc_s in locality_slugs[:4]:
+                for suffix in ("", "-1", "-2", "-3"):
                     u = f"https://www.zomato.com/{city_slug}/{bv}{suffix}-{loc_s}/order"
                     if u not in seen_urls:
                         seen_urls.add(u)
@@ -662,7 +675,7 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
 
         ordered_urls = [o["url"] for o in brand_outlets] + probe_urls
 
-        for store_url in ordered_urls[:6]:
+        for store_url in ordered_urls[:8]:
             order_path = store_url.replace("https://www.zomato.com", "")
             raw_data = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(order_path)}", is_api=True)
             if raw_data and "does not deliver" in raw_data.lower():
@@ -687,7 +700,6 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
                     pool.sort(key=lambda x: (-x["score"], x["price"]))
                     best = pool[0]
                     exact_name = clean_name(best["name"])
-                    # Extract locality label from slug (e.g. charni-road -> Charni Road)
                     slug_body = store_url.replace("https://www.zomato.com/", "").split("/")[1]
                     loc_label = ""
                     for ls in locality_slugs:
