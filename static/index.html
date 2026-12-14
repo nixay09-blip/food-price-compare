@@ -230,6 +230,15 @@
             Zomato: ["TRYNEW", "WELCOME50"]
         };
 
+        const LOCAL_QUICK_HUBS = [
+            { label: "CSMT (Fort)", sublabel: "Mumbai, Maharashtra · 400001", city: "Mumbai", lat: 18.9398, lng: 72.8355 },
+            { label: "Girgaon Chowpatty", sublabel: "Mumbai, Maharashtra · 400004", city: "Mumbai", lat: 18.9543, lng: 72.8127 },
+            { label: "Bandra West", sublabel: "Mumbai, Maharashtra · 400050", city: "Mumbai", lat: 19.0596, lng: 72.8295 },
+            { label: "Juhu", sublabel: "Mumbai, Maharashtra · 400049", city: "Mumbai", lat: 19.1075, lng: 72.8263 },
+            { label: "Andheri West", sublabel: "Mumbai, Maharashtra · 400053", city: "Mumbai", lat: 19.1364, lng: 72.8296 },
+            { label: "Palghar West", sublabel: "Palghar, Maharashtra · 401404", city: "Palghar", lat: 19.6967, lng: 72.7699 }
+        ];
+
         const els = {
             form: document.getElementById("searchForm"),
             dish: document.getElementById("dishInput"),
@@ -316,6 +325,55 @@
             }
         });
 
+        // ---------- INSTANT BROWSER PLACE SEARCH (WORKS EVEN IF RENDER IS WAKING UP) ----------
+        async function fetchDirectPhotonPlaces(q) {
+            if (!q || q.length < 2) return LOCAL_QUICK_HUBS;
+            try {
+                const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&bbox=68.1,6.5,97.4,35.7&lang=en`;
+                const res = await fetch(url);
+                if (!res.ok) return [];
+                const data = await res.json();
+                const out = [];
+                for (const feat of (data.features || [])) {
+                    const props = feat.properties || {};
+                    if ((props.countrycode || "IN").toUpperCase() !== "IN") continue;
+                    const coords = feat.geometry?.coordinates || [];
+                    if (coords.length < 2) continue;
+                    const name = (props.name || props.locality || props.city || "").trim();
+                    const city = (props.city || props.town || props.county || props.district || name).trim();
+                    const stateName = (props.state || "").trim();
+                    const pin = (props.postcode || "").trim();
+                    if (!name) continue;
+                    const subParts = [city.toLowerCase() !== name.toLowerCase() ? city : "", stateName, pin].filter(Boolean);
+                    out.push({
+                        label: name,
+                        sublabel: subParts.join(", ") || "India",
+                        city,
+                        place_id: "",
+                        lat: +Number(coords[1]).toFixed(5),
+                        lng: +Number(coords[0]).toFixed(5)
+                    });
+                }
+                return out;
+            } catch {
+                return [];
+            }
+        }
+
+        function mergeLocationLists(primary, secondary) {
+            const merged = [];
+            const seen = new Set();
+            for (const item of [...primary, ...secondary]) {
+                if (!item || !item.label) continue;
+                const key = `${item.label.toLowerCase()}|${(item.sublabel || "").slice(0, 20).toLowerCase()}`;
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    merged.push(item);
+                }
+            }
+            return merged.slice(0, 8);
+        }
+
         // ---------- AUTOCOMPLETE ----------
         function debounce(fn, delay) {
             let timer;
@@ -338,6 +396,7 @@
         function setupAutocomplete({ input, menu, endpoint, isLocation = false, onSelect }) {
             let activeIdx = -1;
             let items = [];
+            let reqSeq = 0;
 
             const renderMenu = (loadingState = false) => {
                 let html = "";
@@ -359,7 +418,7 @@
                     `;
                 }
 
-                if (loadingState) {
+                if (loadingState && !items.length) {
                     html += `<div class="ac-loading">Searching Swiggy &amp; Zomato addresses...</div>`;
                 } else if (items.length) {
                     html += items.map((item, idx) => {
@@ -391,18 +450,53 @@
 
             const fetchSuggestions = debounce(async () => {
                 const q = input.value.trim();
-                if (isLocation && q.length >= 2) renderMenu(true);
+                const currentSeq = ++reqSeq;
+
+                if (isLocation) {
+                    if (q.length < 2) {
+                        items = LOCAL_QUICK_HUBS;
+                        activeIdx = -1;
+                        renderMenu(false);
+                        return;
+                    }
+                    renderMenu(true);
+
+                    // Fire fast browser Photon + Backend Swiggy/Zomato in parallel
+                    const photonPromise = fetchDirectPhotonPlaces(q);
+                    const backendPromise = fetch(`${API_BASE}${endpoint}?q=${encodeURIComponent(q)}`)
+                        .then(r => r.ok ? r.json() : { suggestions: [] })
+                        .then(d => d.suggestions || [])
+                        .catch(() => []);
+
+                    const photonItems = await photonPromise;
+                    if (currentSeq !== reqSeq) return;
+                    if (photonItems.length) {
+                        items = photonItems;
+                        activeIdx = -1;
+                        renderMenu(false);
+                    }
+
+                    const backendItems = await backendPromise;
+                    if (currentSeq !== reqSeq) return;
+                    items = mergeLocationLists(backendItems, photonItems);
+                    activeIdx = -1;
+                    renderMenu(false);
+                    return;
+                }
+
                 try {
                     const res = await fetch(`${API_BASE}${endpoint}?q=${encodeURIComponent(q)}`);
                     const data = await res.json();
+                    if (currentSeq !== reqSeq) return;
                     items = data.suggestions || [];
                     activeIdx = -1;
                     renderMenu(false);
                 } catch {
+                    if (currentSeq !== reqSeq) return;
                     items = [];
                     renderMenu(false);
                 }
-            }, isLocation ? 220 : 110);
+            }, isLocation ? 180 : 110);
 
             input.addEventListener("focus", () => {
                 closeAllDropdowns();
@@ -474,7 +568,6 @@
             endpoint: "/api/suggest/location",
             isLocation: true,
             onSelect: async (loc) => {
-                // If selected from Swiggy Place Autocomplete, resolve exact lat/lng + city immediately
                 if (loc.place_id && (loc.lat === null || loc.lat === undefined)) {
                     els.city.value = loc.label;
                     showToast("Locking exact coordinates...");
