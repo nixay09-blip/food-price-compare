@@ -24,8 +24,9 @@ ZOMATO_CITY_IDS = {
     "puducherry": 37, "surat": 38, "varanasi": 39, "patna": 40,
 }
 
-ADDON_KEYWORDS = [
-    "+", "combo", "meal", "with ", "pack of", "set of", "puff",
+# Soft penalties for combos/meals (prefer single dishes first, but allow fallback like KFC Biryani Bucket)
+COMBO_PENALTY_KEYWORDS = [
+    "+", "combo", "meal", "pack of", "set of", "puff",
     "fries", "coke", "pepsi", "drink", "beverage", "feast",
     "bucket", "box", "thali", "2 pcs", "2x", "buy 1", "platter",
     "party", "doubles", "6in1", "2in1", "4in1", "hamper",
@@ -46,6 +47,7 @@ DISH_MODIFIER_WORDS = {
     "masala", "butter", "tandoori", "schezwan", "mexican", "indian", "desi",
     "mini", "small", "medium", "large", "big", "king", "jumbo", "loaded",
     "stuffed", "dry", "gravy", "with", "and", "the", "for", "style", "deluxe",
+    "steam", "steamed", "himalayan", "darjeeling", "pan", "tossed",
 }
 
 KNOWN_CATEGORIES = {
@@ -62,6 +64,7 @@ CATEGORY_SYNONYMS = {
     "roll": {"roll", "wrap", "frankie", "shawarma", "kathi"},
     "wrap": {"wrap", "roll", "frankie", "shawarma", "burrito"},
     "noodles": {"noodle", "hakka", "chowmein"},
+    "momo": {"momo", "dimsum", "dumpling"},
 }
 
 EXCLUSIVE_DISH_BRANDS = {
@@ -80,6 +83,19 @@ EXCLUSIVE_DISH_BRANDS = {
     "peppy paneer": "domino",
     "indie tandoori": "domino",
 }
+
+NON_AREA_TOKENS = {
+    "east", "west", "north", "south", "road", "marg", "lane", "street", "nagar",
+    "colony", "sector", "phase", "block", "area", "mall", "plaza", "tower",
+    "opp", "near", "main", "new", "old", "upper", "lower", "central", "city",
+    "town", "locality", "station", "chowk", "circle", "cross", "gate", "college",
+    "university", "hospital", "garden", "park", "complex", "building", "chawl",
+    "society", "residency", "heights", "hights", "square", "center", "centre",
+    "india", "maharashtra", "gujarat", "karnataka", "delhi", "tamil", "nadu",
+    "telangana", "bengal", "pradesh", "rajasthan", "kerala", "punjab", "haryana",
+}
+
+JOINABLE_SUFFIXES = {"gate", "baug", "bagh", "wadi", "puri", "nagar", "ganj", "chowk", "bazar", "bazaar"}
 
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -175,9 +191,15 @@ def get_main_category(dish: str) -> str:
     return words[-1] if words else (dish or "").lower().strip()
 
 
-def is_unwanted_dish(dish_name: str, user_query: str) -> bool:
-    d = dish_name.lower()
-    q = user_query.lower()
+def _has_combo_keyword(dish_name: str, user_query: str) -> bool:
+    d = (dish_name or "").lower()
+    q = (user_query or "").lower()
+    return any(kw in d and kw not in q for kw in COMBO_PENALTY_KEYWORDS)
+
+
+def _is_hard_mismatch(dish_name: str, user_query: str) -> bool:
+    d = (dish_name or "").lower()
+    q = (user_query or "").lower()
 
     if not any(nv in q for nv in NON_VEG_WORDS):
         if any(nv in d for nv in NON_VEG_WORDS):
@@ -188,16 +210,19 @@ def is_unwanted_dish(dish_name: str, user_query: str) -> bool:
         return True
     if main_cat == "burger" and any(w in d for w in ["pizza", "sandwich", "biryani", "pasta", "quesadilla", "manchurian", "dip", "coke", "pepsi"]):
         return True
-
-    for kw in ADDON_KEYWORDS:
-        if kw in d and kw not in q:
-            return True
+    if main_cat == "biryani" and any(w in d for w in ["pizza", "burger", "sandwich", "waffle", "cake", "ice cream", "shake"]):
+        return True
+    if main_cat == "momo" and any(w in d for w in ["pizza", "burger", "biryani", "dosa", "idli", "cake", "shake"]):
+        return True
 
     return False
 
 
-def is_valid_dish_match(dish_name: str, user_query: str) -> bool:
-    if not dish_name or is_unwanted_dish(dish_name, user_query):
+def is_valid_dish_match(dish_name: str, user_query: str, allow_combos: bool = False) -> bool:
+    """Strict category & veg/non-veg guard. Combos/buckets allowed as fallback if no single item exists."""
+    if not dish_name or _is_hard_mismatch(dish_name, user_query):
+        return False
+    if not allow_combos and _has_combo_keyword(dish_name, user_query):
         return False
 
     d_stems = _tokenize_stems(dish_name)
@@ -224,6 +249,14 @@ def is_valid_dish_match(dish_name: str, user_query: str) -> bool:
     return any(w in d_stems or _stem(w) in d_stems for w in q_tokens)
 
 
+def filter_matching_dishes(dishes: list, user_query: str, name_key: str = "name") -> list:
+    """Two-tier match: prefer clean single items first, fall back to buckets/combos only if needed."""
+    strict = [d for d in dishes if is_valid_dish_match(d[name_key], user_query, allow_combos=False)]
+    if strict:
+        return strict
+    return [d for d in dishes if is_valid_dish_match(d[name_key], user_query, allow_combos=True)]
+
+
 def dish_rank_key(dish_name: str, user_query: str, price: float, dist_km: float = 0.0) -> tuple:
     d_clean = re.sub(r"[^a-z0-9\s]", " ", (dish_name or "").lower()).strip()
     d_clean = re.sub(r"\s+", " ", d_clean)
@@ -239,7 +272,7 @@ def dish_rank_key(dish_name: str, user_query: str, price: float, dist_km: float 
     missing = max(0, len(q_words) - matched_count)
 
     upsell_pen = sum(1 for kw in UPSELL_KEYWORDS if kw in d_clean and kw not in q_clean)
-    addon_pen = sum(1 for kw in ADDON_KEYWORDS if kw in d_clean and kw not in q_clean)
+    addon_pen = sum(1 for kw in COMBO_PENALTY_KEYWORDS if kw in d_clean and kw not in q_clean)
 
     if d_clean == q_clean or d_base == q_clean:
         exact_tier = 0
@@ -310,7 +343,44 @@ def _read_resp_text(resp) -> str:
     return raw_bytes.decode("utf-8", errors="ignore")
 
 
-# ---------------- 1. SWIGGY LIVE ENGINE (+ DYNAMIC AREA DISCOVERY) ----------------
+def _expand_area_text_to_slugs(text: str) -> list:
+    """Dynamically converts 'Fort Colaba' -> ['fort', 'colaba', 'fort-colaba'], 'Church Gate' -> ['churchgate', 'church-gate']."""
+    cleaned = re.sub(r"\b\d{6}\b", "", (text or "").lower())
+    cleaned = re.sub(r"[^a-z0-9\s-]", " ", cleaned)
+    words = [w for w in cleaned.split() if w]
+    if not words:
+        return []
+
+    out = []
+
+    def push(s: str):
+        s = re.sub(r"-+", "-", (s or "").strip("-"))
+        if s and len(s) >= 3 and s not in NON_AREA_TOKENS and s not in out:
+            out.append(s)
+
+    # Handle joinable Indian place names like "Church Gate" -> "churchgate"
+    if len(words) == 2 and words[1] in JOINABLE_SUFFIXES:
+        push("".join(words))
+
+    full_slug = "-".join(words)
+    # If compound 2-word area where BOTH words are standalone neighborhoods (e.g. "Fort Colaba"), prioritize each word first
+    if len(words) == 2 and words[0] not in NON_AREA_TOKENS and words[1] not in NON_AREA_TOKENS and len(words[0]) >= 4 and len(words[1]) >= 4:
+        push(words[0])
+        push(words[1])
+        push(full_slug)
+    else:
+        push(full_slug)
+        base_no_dir = " ".join(w for w in words if w not in ("east", "west", "north", "south"))
+        if base_no_dir and base_no_dir != " ".join(words):
+            push(base_no_dir.replace(" ", "-"))
+        for w in words:
+            if len(w) >= 4 and w not in NON_AREA_TOKENS:
+                push(w)
+
+    return out
+
+
+# ---------------- 1. SWIGGY LIVE ENGINE (+ DYNAMIC AREA & PEER DISCOVERY) ----------------
 def is_swiggy_unserviceable(data: dict) -> bool:
     if not isinstance(data, dict):
         return True
@@ -392,11 +462,14 @@ def extract_swiggy_candidates(obj, candidates, area_counter: Counter, raw_city_s
                         return
 
                     area_name = clean_name(rest_info.get("areaName") or "")
+                    loc_name = clean_name(rest_info.get("locality") or "")
                     if area_name and len(area_name) >= 3:
                         area_counter[area_name] += 1
+                    elif loc_name and len(loc_name) >= 3:
+                        area_counter[loc_name] += 1
 
                     dish_clean = clean_name(info.get("name"))
-                    locality = clean_name(rest_info.get("areaName") or rest_info.get("locality") or "")
+                    locality = area_name or loc_name
                     rest_name = clean_name(rest_info.get("name", "Swiggy Restaurant"))
                     display_rest = f"{rest_name} ({locality})" if locality and locality.lower() not in rest_name.lower() else rest_name
 
@@ -404,6 +477,7 @@ def extract_swiggy_candidates(obj, candidates, area_counter: Counter, raw_city_s
                         "dish_name": dish_clean,
                         "restaurant": display_rest,
                         "raw_restaurant": rest_name,
+                        "locality": locality,
                         "base_price": price,
                         "distance_km": dist_km,
                         "url": build_swiggy_direct_url(rest_info, dish_clean, raw_city_slug),
@@ -458,7 +532,7 @@ def extract_swiggy_menu_dishes(obj, dishes: list, seen: set):
 
 
 def pick_swiggy_items(candidates: list, dish: str, brand: str = "", limit: int = 8):
-    valid_pool = [c for c in candidates if is_valid_dish_match(c["dish_name"], dish)]
+    valid_pool = filter_matching_dishes(candidates, dish, name_key="dish_name")
     if not valid_pool:
         return []
 
@@ -492,6 +566,7 @@ def pick_swiggy_items(candidates: list, dish: str, brand: str = "", limit: int =
         {
             "app": "Swiggy",
             "restaurant": item["restaurant"],
+            "locality": item.get("locality", ""),
             "dish_name": item["dish_name"],
             "base_price": item["base_price"],
             "delivery_fee": 35,
@@ -589,7 +664,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
                         continue
                     dishes_found = []
                     extract_swiggy_menu_dishes(menu_data, dishes_found, set())
-                    matches = [d for d in dishes_found if is_valid_dish_match(d["name"], dish)]
+                    matches = filter_matching_dishes(dishes_found, dish, name_key="name")
                     if matches:
                         matches.sort(key=lambda x: dish_rank_key(x["name"], dish, x["price"]))
                         best = matches[0]
@@ -600,6 +675,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
                         add_items([{
                             "app": "Swiggy",
                             "restaurant": disp_rest,
+                            "locality": locality,
                             "dish_name": best["name"],
                             "base_price": best["price"],
                             "delivery_fee": 35,
@@ -617,41 +693,39 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
         extract_swiggy_candidates(data_g, cand_g, area_counter, raw_city_slug, lat, lng)
         add_items(pick_swiggy_items(cand_g, dish, brand=brand, limit=8))
 
-    top_areas = [name for name, _ in area_counter.most_common(4)]
+    top_areas = [name for name, _ in area_counter.most_common(6)]
     return results, top_areas
 
 
 # ---------------- 2. ZOMATO ZERO-HARDCODING DYNAMIC ENGINE ----------------
-def _build_dynamic_locality_slugs(live_areas: list, area: str, location: str = "") -> list:
+def _build_dynamic_locality_slugs(target_areas: list, live_areas: list, area: str, location: str = "") -> list:
     slugs = []
 
-    def push(s: str):
-        clean = re.sub(r"\b\d{6}\b", "", (s or "").lower()).strip()
-        slug = re.sub(r"[^a-z0-9-]+", "-", clean).strip("-")
-        if slug and len(slug) >= 3 and slug not in slugs:
-            slugs.append(slug)
+    def push_many(text: str):
+        for s in _expand_area_text_to_slugs(text):
+            if s not in slugs:
+                slugs.append(s)
 
+    # 1. Highest priority: exact locality of the target brand from Swiggy (e.g. 'Colaba', 'Fort')
+    for ta in (target_areas or []):
+        push_many(ta)
+
+    # 2. Live nearby deliverable neighborhoods from Swiggy (splits 'Fort Colaba' -> 'fort', 'colaba')
     for la in (live_areas or []):
-        push(la)
-        base_no_dir = re.sub(r"\b(east|west|north|south)\b", "", la, flags=re.I).strip()
-        if base_no_dir and base_no_dir.lower() != la.lower():
-            push(base_no_dir)
+        push_many(la)
 
-    ignore_terms = {
-        "india", "maharashtra", "gujarat", "karnataka", "delhi", "tamil nadu",
-        "telangana", "west bengal", "uttar pradesh", "rajasthan", "madhya pradesh",
-        "kerala", "punjab", "haryana", "bihar", "odisha", "assam", "goa",
-    }
+    # 3. User-provided area segments (handles 'Church Gate' -> 'churchgate')
     for seg in (area or "").split(","):
-        seg_clean = re.sub(r"\b\d{6}\b", "", seg).strip()
-        if seg_clean and seg_clean.lower() not in ignore_terms:
-            push(seg_clean)
+        push_many(seg)
 
+    # 4. City/town fallback for smaller cities
     if location:
-        push(location)
-        push(f"{location}-locality")
+        push_many(location)
+        loc_s = re.sub(r"[^a-z0-9]+", "-", location.lower().strip()).strip("-")
+        if loc_s and f"{loc_s}-locality" not in slugs:
+            slugs.append(f"{loc_s}-locality")
 
-    return slugs[:8]
+    return slugs[:10]
 
 
 def _brand_slug_variants(brand: str) -> list:
@@ -660,8 +734,8 @@ def _brand_slug_variants(brand: str) -> list:
     s1 = re.sub(r"\s+", "-", raw)
     variants = [s1] if s1 else []
 
-    no_suffix = re.sub(r"-(pizza|pizzas|burgers|burger|biryani|coffee|bakery)$", "", s1)
-    if no_suffix and no_suffix != s1 and len(no_suffix) >= 5 and no_suffix.replace("-", " ") not in AMBIGUOUS_BRAND_WORDS:
+    no_suffix = re.sub(r"-(pizza|pizzas|burgers|burger|biryani|coffee|bakery|restaurant|restaurants|cafe|bar|kitchen)$", "", s1)
+    if no_suffix and no_suffix != s1 and len(no_suffix) >= 4 and no_suffix.replace("-", " ") not in AMBIGUOUS_BRAND_WORDS:
         variants.append(no_suffix)
 
     if "domino" in s1 and "dominos-pizza" not in variants:
@@ -672,6 +746,10 @@ def _brand_slug_variants(brand: str) -> list:
         variants = ["burger-king"]
     if "pizza-hut" in s1:
         variants = ["pizza-hut"]
+    if "wow-momo" in s1:
+        variants = ["wow-momo"]
+    if "la-pinoz" in s1:
+        variants = ["la-pinoz-pizza", "la-pinoz"]
 
     return variants
 
@@ -775,12 +853,19 @@ def _walk_zomato_json(obj, dishes: list, seen: set):
 
 def _collect_zomato_outlets_from_json(obj, out_list: list, seen_urls: set, from_local_page: bool = False):
     if isinstance(obj, dict):
-        res_url = obj.get("orderUrl") or obj.get("resUrl") or obj.get("url") or obj.get("clickUrl") or obj.get("pageUrl") or ""
+        res_url = (
+            obj.get("orderUrl") or obj.get("resUrl") or obj.get("clickUrl")
+            or obj.get("pageUrl") or obj.get("url") or ""
+        )
         if isinstance(res_url, str):
-            m = re.match(r"^(?:https?://www\.zomato\.com)?/([a-z0-9-]+)/([a-z0-9-]+)(?:/(?:order|info|menu))?(?:\?.*)?$", res_url.strip(), flags=re.I)
+            m = re.match(
+                r"^(?:https?://www\.zomato\.com)?/([a-z0-9-]+)/([a-z0-9-]+)(?:/(?:order|info|menu|book|reviews))?/?(?:\?.*)?$",
+                res_url.strip(),
+                flags=re.I,
+            )
             if m:
                 c_part, r_part = m.group(1).lower(), m.group(2).lower()
-                bad_city = {"webroutes", "php", "mobile", "partner", "blog", "who-we-are", "contact"}
+                bad_city = {"webroutes", "php", "mobile", "partner", "blog", "who-we-are", "contact", "policies"}
                 bad_rest = {"delivery", "restaurants", "dine-out", "nightlife", "collection", "collections", "order-food-online"}
                 if c_part not in bad_city and r_part not in bad_rest and not r_part.endswith("-restaurants"):
                     clean = f"https://www.zomato.com/{c_part}/{r_part}/order"
@@ -863,15 +948,16 @@ def _fetch_zomato_sync(
     area: str,
     lat: float = None,
     lng: float = None,
+    target_areas: list = None,
     live_areas: list = None,
-    peer_brands: list = None,
+    peer_entries: list = None,
 ):
     items = []
     city_slug = _resolve_initial_zomato_city_slug(location, lat, lng)
     if not city_slug:
         return items
 
-    locality_slugs = _build_dynamic_locality_slugs(live_areas, area, location)
+    locality_slugs = _build_dynamic_locality_slugs(target_areas, live_areas, area, location)
     session = curl_requests.Session(impersonate="chrome")
 
     if lat is not None and lng is not None:
@@ -880,7 +966,7 @@ def _fetch_zomato_sync(
         zloc_payload = urllib.parse.quote(json.dumps({
             "lat": lat,
             "lon": lng,
-            "address": (live_areas[0] if live_areas else area) or location,
+            "address": (target_areas[0] if target_areas else (live_areas[0] if live_areas else area)) or location,
             "city_name": city_slug.title(),
         }))
         session.cookies.set("zlocation", zloc_payload, domain=".zomato.com", path="/")
@@ -901,16 +987,17 @@ def _fetch_zomato_sync(
         except Exception:
             return ""
 
-    # Step 1: Dynamically resolve Zomato's TRUE city_slug & sublocality from GPS
+    # Step 1: Resolve Zomato's TRUE city_slug & sublocality from GPS
     city_id = ZOMATO_CITY_IDS.get(city_slug)
     entity_id = city_id
     entity_type = "city"
+    verified_city = city_slug in ZOMATO_CITY_IDS
 
     loc_queries = []
     if lat is not None and lng is not None:
         loc_queries.append(f"https://www.zomato.com/webroutes/location/search?lat={lat}&lon={lng}")
-    if live_areas:
-        loc_queries.append(f"https://www.zomato.com/webroutes/location/search?q={urllib.parse.quote(f'{live_areas[0]} {location}'.strip())}")
+    if locality_slugs:
+        loc_queries.append(f"https://www.zomato.com/webroutes/location/search?q={urllib.parse.quote(f'{locality_slugs[0].replace('-', ' ')} {location}'.strip())}")
 
     for lq in loc_queries:
         loc_raw = z_get(lq, is_api=True)
@@ -928,10 +1015,11 @@ def _fetch_zomato_sync(
                         parts = order_u.split("/")
                         if parts and parts[0]:
                             city_slug = parts[0].lower()
+                            verified_city = True
                         if len(parts) >= 2 and parts[1] not in ("delivery", "restaurants"):
                             sub_slug = parts[1].replace("-restaurants", "")
                             if sub_slug and sub_slug not in locality_slugs:
-                                locality_slugs.insert(0, sub_slug)
+                                locality_slugs.insert(1 if target_areas else 0, sub_slug)
                     break
             except Exception:
                 pass
@@ -939,62 +1027,79 @@ def _fetch_zomato_sync(
     top_loc_text = locality_slugs[0].replace("-", " ") if locality_slugs else location
     is_exclusive = bool(get_exclusive_owner(dish))
 
-    def query_autosuggest(sq: str, target_list: list, seen_set: set):
+    def fetch_discovery_raw(task_tuple):
+        kind, url_or_path, is_local = task_tuple
+        if kind == "suggest":
+            raw = z_get(url_or_path, is_api=True)
+        else:
+            raw = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(url_or_path)}", is_api=True)
+        return kind, is_local, raw
+
+    def make_suggest_url(sq: str) -> str:
         params = f"q={urllib.parse.quote(sq)}"
         if lat is not None and lng is not None:
             params += f"&lat={lat}&lon={lng}"
         if city_id:
             params += f"&cityId={city_id}&entityType={entity_type}&entityId={entity_id}"
-        sug_raw = z_get(f"https://www.zomato.com/webroutes/search/autoSuggest?{params}", is_api=True)
-        if sug_raw and sug_raw.strip().startswith("{"):
-            try:
-                _collect_zomato_outlets_from_json(json.loads(sug_raw), target_list, seen_set, from_local_page=True)
-            except Exception:
-                pass
+        return f"https://www.zomato.com/webroutes/search/autoSuggest?{params}"
 
-    def query_getpage(gp_path: str, is_local: bool, target_list: list, seen_set: set):
-        gp_raw = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(gp_path)}", is_api=True)
-        if gp_raw and gp_raw.strip().startswith("{"):
-            try:
-                _collect_zomato_outlets_from_json(json.loads(gp_raw), target_list, seen_set, from_local_page=is_local)
-            except Exception:
-                pass
+    brand_tasks = []
+    gen_tasks = []
+
+    if brand:
+        brand_tasks.append(("suggest", make_suggest_url(f"{brand} {top_loc_text}".strip()), True))
+        brand_tasks.append(("suggest", make_suggest_url(brand), True))
+        q_b = urllib.parse.quote(brand)
+        if locality_slugs:
+            brand_tasks.append(("page", f"/{city_slug}/{locality_slugs[0]}-restaurants?q={q_b}", True))
+        brand_tasks.append(("page", f"/{city_slug}/restaurants?q={q_b}", False))
+
+    if not is_exclusive:
+        gen_tasks.append(("suggest", make_suggest_url(f"{dish} {top_loc_text}".strip()), True))
+        gen_tasks.append(("suggest", make_suggest_url(dish), True))
+        q_d = urllib.parse.quote(dish)
+        for loc_s in locality_slugs[:2]:
+            gen_tasks.append(("page", f"/{city_slug}/{loc_s}-restaurants?q={q_d}", True))
+        gen_tasks.append(("page", f"/{city_slug}/restaurants?q={q_d}", False))
 
     brand_outlets = []
     seen_brand_urls = set()
     general_outlets = []
     seen_gen_urls = set()
 
-    # Step 2: Separate discovery for Target Brand AND Other Local Dish Outlets
-    if brand:
-        for sq in [f"{brand} {top_loc_text}".strip(), brand]:
-            query_autosuggest(sq, brand_outlets, seen_brand_urls)
-        q_b = urllib.parse.quote(brand)
-        if locality_slugs:
-            query_getpage(f"/{city_slug}/{locality_slugs[0]}-restaurants?q={q_b}", True, brand_outlets, seen_brand_urls)
-        query_getpage(f"/{city_slug}/delivery?q={q_b}", False, brand_outlets, seen_brand_urls)
+    # Step 2: Run all Zomato discovery queries in parallel (fast!)
+    all_tasks = [("b", t) for t in brand_tasks] + [("g", t) for t in gen_tasks]
+    if all_tasks:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            disc_results = list(pool.map(lambda x: (x[0], fetch_discovery_raw(x[1])), all_tasks))
+        for bucket, (_kind, is_local, raw) in disc_results:
+            if not raw or not raw.strip().startswith("{"):
+                continue
+            try:
+                parsed = json.loads(raw)
+                if bucket == "b":
+                    _collect_zomato_outlets_from_json(parsed, brand_outlets, seen_brand_urls, from_local_page=is_local)
+                else:
+                    _collect_zomato_outlets_from_json(parsed, general_outlets, seen_gen_urls, from_local_page=is_local)
+            except Exception:
+                pass
 
-    # Always run general dish discovery (unless dish is brand-exclusive like McAloo Tikki)
+    # Cross-platform Peer Brand Probes using EACH Swiggy restaurant's OWN exact locality!
     if not is_exclusive:
-        for sq in [f"{dish} {top_loc_text}".strip(), dish]:
-            query_autosuggest(sq, general_outlets, seen_gen_urls)
-        q_d = urllib.parse.quote(dish)
-        for loc_s in locality_slugs[:2]:
-            query_getpage(f"/{city_slug}/{loc_s}-restaurants?q={q_d}", True, general_outlets, seen_gen_urls)
-        query_getpage(f"/{city_slug}/delivery?q={q_d}", False, general_outlets, seen_gen_urls)
-
-        # Cross-platform peer brand probes: check Swiggy's top nearby brands directly on Zomato too!
-        for pb in (peer_brands or [])[:3]:
-            pb_slugs = _brand_slug_variants(pb)
+        for pe in (peer_entries or [])[:6]:
+            pb_name = pe["name"]
+            pb_loc = pe.get("locality") or ""
+            pb_slugs = _brand_slug_variants(pb_name)
             if not pb_slugs:
                 continue
-            for loc_s in locality_slugs[:2]:
+            loc_options = _expand_area_text_to_slugs(pb_loc)[:2] or locality_slugs[:2]
+            for loc_s in loc_options:
                 u = f"https://www.zomato.com/{city_slug}/{pb_slugs[0]}-{loc_s}/order"
                 if u not in seen_gen_urls:
                     seen_gen_urls.add(u)
                     general_outlets.append({
                         "url": u,
-                        "name": pb,
+                        "name": pb_name,
                         "lat": None,
                         "lng": None,
                         "from_local": True,
@@ -1004,7 +1109,7 @@ def _fetch_zomato_sync(
     def url_locality_rank(url_str: str) -> int:
         slug_body = _extract_zomato_rest_slug(url_str)
         for idx_l, ls in enumerate(locality_slugs):
-            if slug_body.endswith(f"-{ls}") or f"-{ls}-" in slug_body or ls in slug_body:
+            if slug_body.endswith(f"-{ls}") or f"-{ls}-" in slug_body:
                 return idx_l
         return 50
 
@@ -1015,7 +1120,8 @@ def _fetch_zomato_sync(
             gps_dist = round(_haversine_km(lat, lng, outlet_dict["lat"], outlet_dict["lng"]), 2)
         is_far = 1 if (gps_dist != 99.0 and gps_dist > 15.0) else 0
         has_suffix_num = 1 if re.search(r"-\d+-[a-z]", outlet_dict["url"]) else 0
-        return (is_far, loc_rank, has_suffix_num, gps_dist)
+        # Check clean base URLs across ALL top localities BEFORE trying -1 / -2 suffixes!
+        return (is_far, has_suffix_num, loc_rank, gps_dist)
 
     def fetch_outlet_menu(store_url: str) -> dict:
         order_path = urllib.parse.urlparse(store_url).path
@@ -1041,21 +1147,22 @@ def _fetch_zomato_sync(
             "dist_km": dist_km,
         }
 
-    # Step 3: Target Brand Lookup (Strict Brand Match + Nearest Outlet)
+    # Step 3: Target Brand Lookup (Clean Localities First + Verified City Slug)
     if brand:
         b_variants = _brand_slug_variants(brand)
         candidate_objs = []
         seen_c = set()
 
         city_slug_options = [city_slug]
-        raw_loc_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
-        if raw_loc_slug and raw_loc_slug not in city_slug_options:
-            city_slug_options.append(raw_loc_slug)
+        if not verified_city:
+            raw_loc_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
+            if raw_loc_slug and raw_loc_slug not in city_slug_options:
+                city_slug_options.append(raw_loc_slug)
 
-        for c_sl in city_slug_options[:2]:
-            for bv in b_variants[:2]:
-                for loc_s in locality_slugs[:4]:
-                    for suffix in ("", "-1", "-2"):
+        for c_sl in city_slug_options:
+            for suffix in ("", "-1", "-2"):
+                for loc_s in locality_slugs[:6]:
+                    for bv in b_variants[:2]:
                         u = f"https://www.zomato.com/{c_sl}/{bv}{suffix}-{loc_s}/order"
                         if u not in seen_c:
                             seen_c.add(u)
@@ -1070,9 +1177,9 @@ def _fetch_zomato_sync(
                 candidate_objs.append(o)
 
         candidate_objs.sort(key=outlet_proximity_score)
-        ordered_urls = [c["url"] for c in candidate_objs[:10]]
+        ordered_urls = [c["url"] for c in candidate_objs[:12]]
 
-        with ThreadPoolExecutor(max_workers=5) as pool:
+        with ThreadPoolExecutor(max_workers=6) as pool:
             fetched_list = list(pool.map(fetch_outlet_menu, ordered_urls))
 
         valid_picks = []
@@ -1092,7 +1199,7 @@ def _fetch_zomato_sync(
             if actual_name and not brands_are_same(actual_name, brand):
                 continue
 
-            matches = [it for it in all_dishes if is_valid_dish_match(it["name"], dish)]
+            matches = filter_matching_dishes(all_dishes, dish, name_key="name")
             if not matches:
                 continue
 
@@ -1132,7 +1239,7 @@ def _fetch_zomato_sync(
             valid_picks.sort(key=lambda p: p["rank"])
             items.append(valid_picks[0]["item"])
 
-    # Step 4: Other Local Zomato Restaurants & Cross-Platform Peer Brands (strict category match + <= 15 km)
+    # Step 4: Other Local Zomato Restaurants & Exact Cross-Platform Peer Matches
     if not is_exclusive and general_outlets:
         peer_list = [o for o in general_outlets if o.get("is_peer")]
         organic_list = [o for o in general_outlets if not o.get("is_peer")]
@@ -1162,13 +1269,12 @@ def _fetch_zomato_sync(
                 if added >= cap:
                     break
 
-        # Mix: up to 4 real Zomato-discovered local restaurants + up to 3 Swiggy peer brand checks
+        enqueue_outlets(peer_list, 5)
         enqueue_outlets(organic_list, 4)
-        enqueue_outlets(peer_list, 3)
 
         if to_check:
             with ThreadPoolExecutor(max_workers=6) as pool:
-                fetched_gen = list(pool.map(lambda pair: (pair[1], fetch_outlet_menu(pair[0])), to_check[:7]))
+                fetched_gen = list(pool.map(lambda pair: (pair[1], fetch_outlet_menu(pair[0])), to_check[:9]))
             for rest_title, res in fetched_gen:
                 dishes_found = res["dishes"]
                 meta = res["meta"]
@@ -1179,7 +1285,7 @@ def _fetch_zomato_sync(
                     continue
                 if dist_km != 99.0 and dist_km > 15.0:
                     continue
-                matches = [d for d in dishes_found if is_valid_dish_match(d["name"], dish)]
+                matches = filter_matching_dishes(dishes_found, dish, name_key="name")
                 if matches:
                     matches.sort(key=lambda x: dish_rank_key(x["name"], dish, x["price"]))
                     best = matches[0]
@@ -1214,29 +1320,43 @@ async def fetch_all_prices(dish: str, location: str, brand: str = "", lat=None, 
         _fetch_swiggy_sync, dish, location, brand, lat, lng, area or location
     )
 
-    # Extract top nearby Swiggy brands so Zomato can also match the exact same local brands
-    peer_brands = []
+    # Extract target brand's exact locality + peer restaurants with their OWN exact localities
+    target_areas = []
+    peer_entries = []
     seen_pb = set()
+
     for it in (swiggy_res or []):
         base_r = strip_locality_tag(it.get("restaurant", ""))
+        loc_r = (it.get("locality") or "").strip()
         if not base_r:
             continue
         if brand and brands_are_same(base_r, brand):
+            if loc_r and loc_r not in target_areas:
+                target_areas.append(loc_r)
             continue
         ck = canonical_brand_key(base_r)
         if ck and ck not in seen_pb:
             seen_pb.add(ck)
-            peer_brands.append(base_r)
-        if len(peer_brands) >= 4:
+            peer_entries.append({"name": base_r, "locality": loc_r})
+        if len(peer_entries) >= 6:
             break
 
     zomato_res = await asyncio.to_thread(
-        _fetch_zomato_sync, dish, location, brand, area or location, lat, lng, live_areas, peer_brands
+        _fetch_zomato_sync,
+        dish,
+        location,
+        brand,
+        area or location,
+        lat,
+        lng,
+        target_areas,
+        live_areas,
+        peer_entries,
     )
 
     combined = (swiggy_res or []) + (zomato_res or [])
     print(
-        f"Live HTTP results ({area or location} | areas={live_areas} @ {lat},{lng}): "
+        f"Live HTTP results ({area or location} | target_areas={target_areas} | areas={live_areas} @ {lat},{lng}): "
         f"Swiggy={len(swiggy_res or [])}, Zomato={len(zomato_res or [])}"
     )
     return combined
