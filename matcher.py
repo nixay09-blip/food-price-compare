@@ -9,6 +9,18 @@ GENERIC_WORDS = {
 
 FOOD_SUFFIX_WORDS = {
     "pizza", "pizzas", "burger", "burgers", "biryani", "coffee", "bakery",
+    "kitchen", "cafe", "wraps", "rolls", "momos", "momo", "desserts", "sweets",
+}
+
+# Common single words that should NEVER match a brand by themselves
+AMBIGUOUS_BRAND_WORDS = {
+    "king", "hut", "singh", "point", "house", "box", "hub", "club", "adda",
+    "story", "blues", "wok", "bowl", "slice", "crust", "bite", "bites",
+    "treat", "treats", "delight", "fresh", "tasty", "hot", "spicy", "royal",
+    "shahi", "desi", "indian", "mumbai", "delhi", "pune", "surat", "night",
+    "street", "corner", "world", "palace", "garden", "station", "factory",
+    "company", "bros", "brothers", "darbar", "mahal", "junction", "bistro",
+    "central", "nation", "empire", "republic", "bar", "stop", "spot", "zone",
 }
 
 BRAND_ALIASES = {
@@ -18,6 +30,7 @@ BRAND_ALIASES = {
     "mcdelivery": "mcdonalds",
     "bk": "burger king",
     "burgerking": "burger king",
+    "burger king": "burger king",
     "domino": "dominos",
     "dominos": "dominos",
     "dominos pizza": "dominos",
@@ -49,6 +62,7 @@ BRAND_ALIASES = {
     "behrouz biryani": "behrouz biryani",
     "bbk": "biryani by kilo",
     "biryani by kilo": "biryani by kilo",
+    "biryani blues": "biryani blues",
     "faasos": "faasos",
     "starbucks": "starbucks",
     "starbucks coffee": "starbucks",
@@ -57,11 +71,28 @@ BRAND_ALIASES = {
     "good flippin burgers": "good flippin burgers",
     "burger singh": "burger singh",
     "chinese wok": "chinese wok",
+    "taco bell": "taco bell",
+    "popeyes": "popeyes",
+    "chaayos": "chaayos",
+    "chai point": "chai point",
+    "haldiram": "haldirams",
+    "haldirams": "haldirams",
+    "bikanervala": "bikanervala",
+    "naturals": "natural ice cream",
+    "natural ice cream": "natural ice cream",
+    "baskin robbins": "baskin robbins",
+    "sweet truth": "sweet truth",
+    "lunchbox": "lunchbox",
+    "the good bowl": "the good bowl",
+    "firangi bake": "firangi bake",
+    "california burrito": "california burrito",
+    "jumboking": "jumboking",
+    "jumboking burgers": "jumboking",
 }
 
 
 def strip_locality_tag(name: str) -> str:
-    """Removes '(Palghar)', '- Vile Parle', '| Andheri' suffixes from restaurant names."""
+    """Removes '(Fort)', '[Colaba]', ', Mumbai' suffixes from restaurant names."""
     s = re.sub(r"\(.*?\)|\[.*?\]", " ", name or "")
     s = re.split(r"\s[-|–—]\s|,", s)[0]
     return re.sub(r"\s+", " ", s).strip()
@@ -69,7 +100,6 @@ def strip_locality_tag(name: str) -> str:
 
 def canonical_brand_key(name: str) -> str:
     base = strip_locality_tag(name).lower()
-    # Merge apostrophes cleanly: domino's -> dominos, la pino'z -> la pinoz
     base = re.sub(r"['’`]", "", base)
     base = re.sub(r"[^a-z0-9\s]", " ", base)
     tokens = [w for w in base.split() if w and w not in GENERIC_WORDS]
@@ -85,12 +115,29 @@ def canonical_brand_key(name: str) -> str:
     if compact in BRAND_ALIASES:
         return BRAND_ALIASES[compact]
 
-    # Check prefix matches against known major chains
-    for alias, canon in BRAND_ALIASES.items():
+    # Match known chain only at the START with a word boundary (prevents 'night king' matching)
+    for alias in sorted(BRAND_ALIASES.keys(), key=len, reverse=True):
         if len(alias) >= 4 and (joined == alias or joined.startswith(alias + " ")):
-            return canon
+            return BRAND_ALIASES[alias]
 
     return joined
+
+
+def _safe_core_name(key: str) -> str:
+    """Strips trailing food suffix ONLY when the remaining core is unique and non-ambiguous."""
+    words = key.split()
+    if len(words) < 2:
+        return ""
+    # Only strip trailing food words (never leading words like 'Burger' in 'Burger King')
+    trimmed = list(words)
+    while len(trimmed) > 1 and trimmed[-1] in FOOD_SUFFIX_WORDS:
+        trimmed.pop()
+    if len(trimmed) == len(words):
+        return ""
+    core = " ".join(trimmed)
+    if len(core) >= 5 and core not in AMBIGUOUS_BRAND_WORDS:
+        return core
+    return ""
 
 
 def brands_are_same(name_a: str, name_b: str) -> bool:
@@ -101,40 +148,32 @@ def brands_are_same(name_a: str, name_b: str) -> bool:
     if key_a == key_b:
         return True
 
-    # Strip generic food words only if meaningful core words remain
-    core_a = [w for w in key_a.split() if w not in FOOD_SUFFIX_WORDS and len(w) > 1]
-    core_b = [w for w in key_b.split() if w not in FOOD_SUFFIX_WORDS and len(w) > 1]
+    # Whole-word phrase containment (e.g. 'burger king' inside 'burger king fort')
+    shorter, longer = (key_a, key_b) if len(key_a) <= len(key_b) else (key_b, key_a)
+    if len(shorter) >= 4 and shorter not in AMBIGUOUS_BRAND_WORDS:
+        if re.search(rf"\b{re.escape(shorter)}\b", longer):
+            # Ensure we don't match a 1-word generic token inside a totally different brand
+            if " " in shorter or len(shorter) >= 6 or len(longer.split()) <= 2:
+                return True
 
-    if core_a and core_b:
-        ca_str = " ".join(core_a)
-        cb_str = " ".join(core_b)
-        if ca_str == cb_str:
+    # Check safe trailing-suffix core (e.g. 'joeys pizza' == 'joeys')
+    core_a = _safe_core_name(key_a) or key_a
+    core_b = _safe_core_name(key_b) or key_b
+    if core_a == core_b and core_a not in AMBIGUOUS_BRAND_WORDS and len(core_a) >= 5:
+        return True
+
+    # Strict fuzzy match only for near-identical full brand names (handles minor typos)
+    if abs(len(key_a) - len(key_b)) <= 3 and len(shorter) >= 6:
+        if SequenceMatcher(None, key_a, key_b).ratio() >= 0.90:
             return True
-        if len(ca_str) >= 4 and len(cb_str) >= 4:
-            if ca_str in cb_str or cb_str in ca_str:
-                return True
-            if SequenceMatcher(None, ca_str, cb_str).ratio() >= 0.86:
-                return True
 
-    return SequenceMatcher(None, key_a, key_b).ratio() >= 0.88
+    return False
 
 
 def matches_target_brand(restaurant_name: str, target_brand: str) -> bool:
     if not target_brand or not target_brand.strip():
         return False
-    if brands_are_same(restaurant_name, target_brand):
-        return True
-
-    r_key = canonical_brand_key(restaurant_name)
-    t_key = canonical_brand_key(target_brand)
-    if t_key in r_key or r_key in t_key:
-        return True
-
-    t_core = [w for w in t_key.split() if w not in FOOD_SUFFIX_WORDS and len(w) > 2]
-    if t_core and all(w in r_key or (w.endswith("s") and w[:-1] in r_key) for w in t_core):
-        return True
-
-    return False
+    return brands_are_same(restaurant_name, target_brand)
 
 
 def enrich_item(raw: dict) -> dict:
@@ -171,7 +210,6 @@ def _dedupe_per_app_and_brand(items: list) -> list:
         app = item["app"]
         b_key = canonical_brand_key(item["restaurant"])
 
-        # Reuse existing fuzzy-matching key for the same app
         matched_key = None
         for (ex_app, ex_brand) in best_map:
             if ex_app == app and (ex_brand == b_key or brands_are_same(ex_brand, b_key)):
@@ -183,7 +221,6 @@ def _dedupe_per_app_and_brand(items: list) -> list:
             best_map[slot] = item
         else:
             prev = best_map[slot]
-            # Prefer closer outlet if available, otherwise lower final price
             prev_rank = (round(prev["distance_km"], 1), prev["final_price"])
             curr_rank = (round(item["distance_km"], 1), item["final_price"])
             if curr_rank < prev_rank:
@@ -208,7 +245,6 @@ def calculate_best_deal(raw_results: list, target_brand: str = "") -> dict:
     best_overall = all_options[0]
     target_brand_clean = (target_brand or "").strip()
 
-    # 1. Target brand battle (at most 1 best option per app: Swiggy & Zomato)
     target_brand_options = []
     other_options = []
 
@@ -227,7 +263,6 @@ def calculate_best_deal(raw_results: list, target_brand: str = "") -> dict:
     else:
         other_options = list(all_options)
 
-    # 2. Same-brand cross-platform comparison groups (brands present on both Swiggy & Zomato)
     brand_clusters = []
     for opt in all_options:
         placed = False
