@@ -81,7 +81,7 @@
                 <div class="field ac-wrap">
                     <label for="locationInput">Delivery Area</label>
                     <div class="city-wrap">
-                        <input type="text" id="locationInput" placeholder="College, area, city, or pincode" autocomplete="off" required>
+                        <input type="text" id="locationInput" placeholder="College, building, area, or pincode" autocomplete="off" required>
                         <button type="button" id="gpsBtn" class="gps-btn" title="Detect current delivery area" aria-label="Detect current location">
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
@@ -325,33 +325,30 @@
             }
         });
 
-        // ---------- INSTANT BROWSER PLACE SEARCH (WORKS EVEN IF RENDER IS WAKING UP) ----------
-        async function fetchDirectPhotonPlaces(q) {
+        // ---------- INSTANT GOOGLE-STYLE INDIA POI AUTOCOMPLETE (ARCGIS + SWIGGY + ZOMATO) ----------
+        async function fetchDirectArcGisSuggest(q) {
             if (!q || q.length < 2) return LOCAL_QUICK_HUBS;
             try {
-                const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&bbox=68.1,6.5,97.4,35.7&lang=en`;
+                const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/suggest?f=json&countryCode=IND&maxSuggestions=6&text=${encodeURIComponent(q)}`;
                 const res = await fetch(url);
                 if (!res.ok) return [];
                 const data = await res.json();
                 const out = [];
-                for (const feat of (data.features || [])) {
-                    const props = feat.properties || {};
-                    if ((props.countrycode || "IN").toUpperCase() !== "IN") continue;
-                    const coords = feat.geometry?.coordinates || [];
-                    if (coords.length < 2) continue;
-                    const name = (props.name || props.locality || props.city || "").trim();
-                    const city = (props.city || props.town || props.county || props.district || name).trim();
-                    const stateName = (props.state || "").trim();
-                    const pin = (props.postcode || "").trim();
-                    if (!name) continue;
-                    const subParts = [city.toLowerCase() !== name.toLowerCase() ? city : "", stateName, pin].filter(Boolean);
+                for (const s of (data.suggestions || [])) {
+                    const fullText = (s.text || "").trim();
+                    if (!fullText) continue;
+                    const parts = fullText.split(",").map(p => p.trim()).filter(p => p && p.toUpperCase() !== "IND");
+                    const main = parts[0] || fullText;
+                    const sub = parts.length > 1 ? parts.slice(1).join(", ") : "India";
                     out.push({
-                        label: name,
-                        sublabel: subParts.join(", ") || "India",
-                        city,
+                        label: main,
+                        sublabel: sub,
+                        city: parts.length >= 2 ? parts[parts.length - 2] : main,
                         place_id: "",
-                        lat: +Number(coords[1]).toFixed(5),
-                        lng: +Number(coords[0]).toFixed(5)
+                        magic_key: s.magicKey || "",
+                        full_text: fullText,
+                        lat: null,
+                        lng: null
                     });
                 }
                 return out;
@@ -360,12 +357,36 @@
             }
         }
 
+        async function resolveDirectArcGis(text, magicKey) {
+            try {
+                let params = `f=json&countryCode=IND&outFields=City,Region,Postal,Place_addr,PlaceName&maxLocations=1&SingleLine=${encodeURIComponent(text)}`;
+                if (magicKey) params += `&magicKey=${encodeURIComponent(magicKey)}`;
+                const res = await fetch(`https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?${params}`);
+                if (!res.ok) return null;
+                const data = await res.json();
+                const best = (data.candidates || [])[0];
+                if (!best || !best.location) return null;
+                const attrs = best.attributes || {};
+                const city = (attrs.City || text.split(",")[0]).trim();
+                const label = (attrs.PlaceName || text.split(",")[0]).trim();
+                return {
+                    label,
+                    sublabel: (attrs.Place_addr || best.address || text).trim(),
+                    city: city || label,
+                    lat: +Number(best.location.y).toFixed(5),
+                    lng: +Number(best.location.x).toFixed(5)
+                };
+            } catch {
+                return null;
+            }
+        }
+
         function mergeLocationLists(primary, secondary) {
             const merged = [];
             const seen = new Set();
             for (const item of [...primary, ...secondary]) {
                 if (!item || !item.label) continue;
-                const key = `${item.label.toLowerCase()}|${(item.sublabel || "").slice(0, 20).toLowerCase()}`;
+                const key = `${item.label.toLowerCase()}|${(item.sublabel || "").slice(0, 26).toLowerCase()}`;
                 if (!seen.has(key)) {
                     seen.add(key);
                     merged.push(item);
@@ -411,15 +432,15 @@
                                 </svg>
                             </span>
                             <span class="ac-text">
-                                <span class="ac-main">Detect current location</span>
-                                <span class="ac-sub">Use GPS for exact nearest outlets</span>
+                                <span class="ac-main">Use Current Location</span>
+                                <span class="ac-sub">Automatically detect your current position</span>
                             </span>
                         </button>
                     `;
                 }
 
                 if (loadingState && !items.length) {
-                    html += `<div class="ac-loading">Searching Swiggy &amp; Zomato addresses...</div>`;
+                    html += `<div class="ac-loading">Searching colleges, buildings &amp; areas...</div>`;
                 } else if (items.length) {
                     html += items.map((item, idx) => {
                         const main = isLocation ? item.label : item.name;
@@ -438,7 +459,7 @@
                         `;
                     }).join("");
                 } else if (isLocation) {
-                    html += `<div class="ac-loading">No match yet — type college, area, or 6-digit pincode.</div>`;
+                    html += `<div class="ac-loading">No match yet — try full college, landmark, or 6-digit pincode.</div>`;
                 } else {
                     menu.classList.add("hidden");
                     return;
@@ -461,24 +482,24 @@
                     }
                     renderMenu(true);
 
-                    // Fire fast browser Photon + Backend Swiggy/Zomato in parallel
-                    const photonPromise = fetchDirectPhotonPlaces(q);
+                    // Fire instant browser ArcGIS POI + Backend Swiggy/Zomato in parallel
+                    const arcPromise = fetchDirectArcGisSuggest(q);
                     const backendPromise = fetch(`${API_BASE}${endpoint}?q=${encodeURIComponent(q)}`)
                         .then(r => r.ok ? r.json() : { suggestions: [] })
                         .then(d => d.suggestions || [])
                         .catch(() => []);
 
-                    const photonItems = await photonPromise;
+                    const arcItems = await arcPromise;
                     if (currentSeq !== reqSeq) return;
-                    if (photonItems.length) {
-                        items = photonItems;
+                    if (arcItems.length) {
+                        items = arcItems;
                         activeIdx = -1;
                         renderMenu(false);
                     }
 
                     const backendItems = await backendPromise;
                     if (currentSeq !== reqSeq) return;
-                    items = mergeLocationLists(backendItems, photonItems);
+                    items = mergeLocationLists(backendItems, arcItems);
                     activeIdx = -1;
                     renderMenu(false);
                     return;
@@ -496,7 +517,7 @@
                     items = [];
                     renderMenu(false);
                 }
-            }, isLocation ? 180 : 110);
+            }, isLocation ? 160 : 110);
 
             input.addEventListener("focus", () => {
                 closeAllDropdowns();
@@ -568,28 +589,39 @@
             endpoint: "/api/suggest/location",
             isLocation: true,
             onSelect: async (loc) => {
-                if (loc.place_id && (loc.lat === null || loc.lat === undefined)) {
+                if (loc.lat === null || loc.lat === undefined) {
                     els.city.value = loc.label;
                     showToast("Locking exact coordinates...");
+                    let resolved = null;
+
                     try {
-                        const res = await fetch(`${API_BASE}/api/resolve-place?place_id=${encodeURIComponent(loc.place_id)}`);
-                        if (res.ok) {
-                            const resolved = await res.json();
-                            const displayText = resolved.city && resolved.label.toLowerCase() !== resolved.city.toLowerCase()
-                                ? `${resolved.label}, ${resolved.city}`
-                                : resolved.label;
-                            els.city.value = displayText;
-                            state.selectedLoc = {
-                                label: displayText,
-                                city: resolved.city || resolved.label,
-                                lat: resolved.lat,
-                                lng: resolved.lng
-                            };
-                            els.gpsBtn.classList.add("active");
-                            showToast(`Exact address locked: ${displayText} 📍`);
-                            return;
-                        }
+                        const params = new URLSearchParams();
+                        if (loc.place_id) params.set("place_id", loc.place_id);
+                        params.set("text", loc.full_text || `${loc.label}, ${loc.sublabel}`);
+                        if (loc.magic_key) params.set("magic_key", loc.magic_key);
+                        const res = await fetch(`${API_BASE}/api/resolve-place?${params.toString()}`);
+                        if (res.ok) resolved = await res.json();
                     } catch {}
+
+                    if (!resolved) {
+                        resolved = await resolveDirectArcGis(loc.full_text || `${loc.label}, ${loc.sublabel}`, loc.magic_key || "");
+                    }
+
+                    if (resolved) {
+                        const displayText = resolved.city && resolved.label.toLowerCase() !== resolved.city.toLowerCase()
+                            ? `${resolved.label}, ${resolved.city}`
+                            : resolved.label;
+                        els.city.value = displayText;
+                        state.selectedLoc = {
+                            label: displayText,
+                            city: resolved.city || resolved.label,
+                            lat: resolved.lat,
+                            lng: resolved.lng
+                        };
+                        els.gpsBtn.classList.add("active");
+                        showToast(`Exact address locked: ${displayText} 📍`);
+                        return;
+                    }
                 }
 
                 const displayText = loc.city && loc.label.toLowerCase() !== loc.city.toLowerCase()
