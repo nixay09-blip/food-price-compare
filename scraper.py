@@ -1003,7 +1003,7 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
         if to_check:
             with ThreadPoolExecutor(max_workers=4) as pool:
                 fetched_gen = list(pool.map(lambda pair: (pair[1], *fetch_outlet_menu(pair[0])), to_check))
-            for rest_title, store_url, dishes_found, meta, dist_km in fetched_gen:
+            for rest_title, store_url, dishes_found, _is_blocked, meta, dist_km in fetched_gen:
                 if not dishes_found:
                     continue
                 if dist_km != 99.0 and dist_km > 18.0:
