@@ -11,6 +11,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from curl_cffi import requests as curl_requests
 
 from scraper import fetch_all_prices
 from matcher import calculate_best_deal
@@ -112,23 +113,12 @@ SERVICEABLE_HUBS = [
     {"label": "Borivali West", "sublabel": "Mumbai, Maharashtra · 400092", "city": "Mumbai", "pin": "400092", "kw": "borivali dahisar kandivali", "lat": 19.2307, "lng": 72.8567},
     {"label": "Thane West", "sublabel": "Thane, Maharashtra · 400601", "city": "Thane", "pin": "400601", "kw": "thane ghodbunder viviana", "lat": 19.2183, "lng": 72.9781},
     {"label": "Vashi", "sublabel": "Navi Mumbai, Maharashtra · 400703", "city": "Mumbai", "pin": "400703", "kw": "vashi nerul belapur navi mumbai", "lat": 19.0771, "lng": 72.9986},
-    {"label": "Vasai West", "sublabel": "Palghar District, Maharashtra · 401202", "city": "Vasai", "pin": "401202", "kw": "vasai nalasopara", "lat": 19.3919, "lng": 72.8397},
-    {"label": "Virar West", "sublabel": "Palghar District, Maharashtra · 401303", "city": "Virar", "pin": "401303", "kw": "virar bolinj", "lat": 19.4559, "lng": 72.8114},
     {"label": "Palghar West", "sublabel": "Palghar, Maharashtra · 401404", "city": "Palghar", "pin": "401404", "kw": "palghar mahim road", "lat": 19.6967, "lng": 72.7699},
     {"label": "Boisar", "sublabel": "Palghar District, Maharashtra · 401501", "city": "Boisar", "pin": "401501", "kw": "boisar tarapur", "lat": 19.8036, "lng": 72.7561},
-    {"label": "Vapi", "sublabel": "Valsad, Gujarat · 396191", "city": "Vapi", "pin": "396191", "kw": "vapi gunjan chala", "lat": 20.3893, "lng": 72.9106},
     {"label": "Koregaon Park", "sublabel": "Pune, Maharashtra · 411001", "city": "Pune", "pin": "411001", "kw": "koregaon park kalyani nagar viman nagar", "lat": 18.5362, "lng": 73.8940},
-    {"label": "Hinjewadi", "sublabel": "Pune, Maharashtra · 411057", "city": "Pune", "pin": "411057", "kw": "hinjewadi wakad baner", "lat": 18.5913, "lng": 73.7389},
-    {"label": "Navrangpura", "sublabel": "Ahmedabad, Gujarat · 380009", "city": "Ahmedabad", "pin": "380009", "kw": "navrangpura cg road", "lat": 23.0365, "lng": 72.5611},
-    {"label": "SG Highway", "sublabel": "Ahmedabad, Gujarat · 380054", "city": "Ahmedabad", "pin": "380054", "kw": "sg highway bodakdev prahlad nagar", "lat": 23.0497, "lng": 72.5071},
-    {"label": "Vesu", "sublabel": "Surat, Gujarat · 395007", "city": "Surat", "pin": "395007", "kw": "vesu piplod adajan", "lat": 21.1418, "lng": 72.7709},
     {"label": "Koramangala", "sublabel": "Bengaluru, Karnataka · 560034", "city": "Bangalore", "pin": "560034", "kw": "koramangala hsr layout", "lat": 12.9352, "lng": 77.6245},
-    {"label": "Indiranagar", "sublabel": "Bengaluru, Karnataka · 560038", "city": "Bangalore", "pin": "560038", "kw": "indiranagar mg road", "lat": 12.9784, "lng": 77.6408},
     {"label": "Connaught Place", "sublabel": "New Delhi, Delhi · 110001", "city": "Delhi", "pin": "110001", "kw": "connaught place cp karol bagh", "lat": 28.6315, "lng": 77.2167},
-    {"label": "Cyber City", "sublabel": "Gurugram, Haryana · 122002", "city": "Delhi", "pin": "122002", "kw": "cyber city gurgaon gurugram dlf", "lat": 28.4950, "lng": 77.0895},
-    {"label": "Banjara Hills", "sublabel": "Hyderabad, Telangana · 500034", "city": "Hyderabad", "pin": "500034", "kw": "banjara hills jubilee hills", "lat": 17.4156, "lng": 78.4347},
-    {"label": "T. Nagar", "sublabel": "Chennai, Tamil Nadu · 600017", "city": "Chennai", "pin": "600017", "kw": "t nagar anna nagar adyar", "lat": 13.0418, "lng": 80.2341},
-    {"label": "Park Street", "sublabel": "Kolkata, West Bengal · 700016", "city": "Kolkata", "pin": "700016", "kw": "park street salt lake", "lat": 22.5513, "lng": 88.3526},
+    {"label": "Vesu", "sublabel": "Surat, Gujarat · 395007", "city": "Surat", "pin": "395007", "kw": "vesu piplod adajan", "lat": 21.1418, "lng": 72.7709},
 ]
 
 METRO_QUICK_CITIES = {
@@ -157,12 +147,129 @@ def _http_get_json(url: str, timeout: int = 4):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "FoodCompareIndia/1.1 (contact@foodpc.vercel.app)",
+            "User-Agent": "FoodCompareIndia/1.2 (contact@foodpc.vercel.app)",
             "Accept": "application/json",
         },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+# ---------- SWIGGY & ZOMATO LIVE PLACE AUTOCOMPLETE ----------
+def _swiggy_place_autocomplete_sync(query: str):
+    try:
+        url = f"https://www.swiggy.com/dapi/misc/place-autocomplete?input={urllib.parse.quote(query)}&types="
+        r = curl_requests.get(
+            url,
+            impersonate="chrome",
+            headers={"Accept": "application/json", "Referer": "https://www.swiggy.com/"},
+            timeout=5,
+        )
+        if r.status_code != 200:
+            return []
+        data = r.json()
+        out = []
+        for p in data.get("data") or []:
+            sf = p.get("structured_formatting") or {}
+            main_text = sf.get("main_text") or (p.get("description") or "").split(",")[0]
+            sec_text = sf.get("secondary_text") or p.get("description") or ""
+            place_id = p.get("place_id") or ""
+            if not main_text or not place_id:
+                continue
+            out.append({
+                "label": main_text.strip(),
+                "sublabel": sec_text.strip(),
+                "city": "",
+                "place_id": place_id,
+                "lat": None,
+                "lng": None,
+                "source": "swiggy",
+            })
+        return out[:6]
+    except Exception as e:
+        print("Swiggy autocomplete warning:", e)
+        return []
+
+def _swiggy_resolve_place_id_sync(place_id: str):
+    try:
+        url = f"https://www.swiggy.com/dapi/misc/address-recommend?place_id={urllib.parse.quote(place_id)}"
+        r = curl_requests.get(
+            url,
+            impersonate="chrome",
+            headers={"Accept": "application/json", "Referer": "https://www.swiggy.com/"},
+            timeout=5,
+        )
+        if r.status_code != 200:
+            return None
+        items = r.json().get("data") or []
+        if not items:
+            return None
+        first = items[0]
+        loc = (first.get("geometry") or {}).get("location") or {}
+        lat, lng = loc.get("lat"), loc.get("lng")
+        if lat is None or lng is None:
+            return None
+
+        city = ""
+        sublocality = ""
+        for comp in first.get("address_components") or []:
+            types = comp.get("types") or []
+            if "locality" in types and not city:
+                city = _clean_admin_name(comp.get("long_name", ""))
+            elif ("sublocality_level_1" in types or "sublocality" in types) and not sublocality:
+                sublocality = _clean_admin_name(comp.get("long_name", ""))
+            elif "administrative_area_level_2" in types and not city:
+                city = _clean_admin_name(comp.get("long_name", ""))
+
+        formatted = first.get("formatted_address") or ""
+        area_name = sublocality or formatted.split(",")[0].strip()
+        return {
+            "label": area_name or city,
+            "sublabel": formatted,
+            "city": city or area_name,
+            "lat": round(float(lat), 5),
+            "lng": round(float(lng), 5),
+        }
+    except Exception as e:
+        print("Swiggy resolve place error:", e)
+        return None
+
+def _zomato_location_search_sync(query: str):
+    try:
+        url = f"https://www.zomato.com/webroutes/location/search?q={urllib.parse.quote(query)}"
+        r = curl_requests.get(
+            url,
+            impersonate="chrome",
+            headers={
+                "Accept": "application/json",
+                "Referer": "https://www.zomato.com/",
+                "x-requested-with": "XMLHttpRequest",
+            },
+            timeout=5,
+        )
+        if r.status_code != 200:
+            return []
+        data = r.json()
+        out = []
+        for s in (data.get("locationSuggestions") or data.get("suggestions") or [])[:5]:
+            title = (s.get("title") or s.get("name") or "").strip()
+            city = _clean_admin_name(s.get("city_name") or "")
+            lat = s.get("latitude") or s.get("lat")
+            lng = s.get("longitude") or s.get("lng")
+            if not title:
+                continue
+            out.append({
+                "label": title.split(",")[0].strip(),
+                "sublabel": title if "," in title else (city or "India"),
+                "city": city or title.split(",")[0].strip(),
+                "place_id": "",
+                "lat": round(float(lat), 5) if lat else None,
+                "lng": round(float(lng), 5) if lng else None,
+                "source": "zomato",
+            })
+        return out
+    except Exception as e:
+        print("Zomato location search warning:", e)
+        return []
 
 def _geocode_any_indian_place_sync(query: str):
     q = (query or "").strip()
@@ -172,9 +279,17 @@ def _geocode_any_indian_place_sync(query: str):
 
     for hub in SERVICEABLE_HUBS:
         haystack = f"{hub['label']} {hub['city']} {hub['pin']} {hub['kw']}".lower()
-        if ql == hub["label"].lower() or ql == hub["city"].lower() or ql == hub["pin"] or (len(ql) >= 4 and ql in haystack):
+        if ql == hub["label"].lower() or ql == hub["city"].lower() or ql == hub["pin"]:
             return {"lat": hub["lat"], "lng": hub["lng"], "city": hub["city"]}
 
+    # 1. Swiggy Place Autocomplete -> Resolve exact lat/lng (handles colleges, buildings, short-forms!)
+    sw_places = _swiggy_place_autocomplete_sync(q)
+    if sw_places and sw_places[0].get("place_id"):
+        resolved = _swiggy_resolve_place_id_sync(sw_places[0]["place_id"])
+        if resolved:
+            return {"lat": resolved["lat"], "lng": resolved["lng"], "city": resolved["city"]}
+
+    # 2. Photon fallback
     try:
         encoded = urllib.parse.quote(q)
         photon_url = f"https://photon.komoot.io/api/?q={encoded}&limit=5&bbox=68.1,6.5,97.4,35.7&lang=en"
@@ -186,30 +301,20 @@ def _geocode_any_indian_place_sync(query: str):
             coords = feat.get("geometry", {}).get("coordinates", [])
             if len(coords) >= 2:
                 city = _clean_admin_name(
-                    props.get("city")
-                    or props.get("town")
-                    or props.get("county")
-                    or props.get("district")
-                    or props.get("name")
-                    or q
+                    props.get("city") or props.get("town") or props.get("county") or props.get("district") or props.get("name") or q
                 )
                 return {"lat": round(float(coords[1]), 5), "lng": round(float(coords[0]), 5), "city": city}
     except Exception as e:
         print("Geocode Photon error:", e)
 
+    # 3. Nominatim fallback
     try:
         encoded = urllib.parse.quote(q)
         nom_url = f"https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&addressdetails=1&limit=2&q={encoded}"
         data = _http_get_json(nom_url, timeout=4)
         if data:
             addr = data[0].get("address", {})
-            city = _clean_admin_name(
-                addr.get("city")
-                or addr.get("town")
-                or addr.get("state_district")
-                or addr.get("county")
-                or q
-            )
+            city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or addr.get("county") or q)
             return {"lat": round(float(data[0]["lat"]), 5), "lng": round(float(data[0]["lon"]), 5), "city": city}
     except Exception as e:
         print("Geocode Nominatim error:", e)
@@ -221,24 +326,29 @@ def _search_indian_locations_sync(query: str):
     if len(q) < 2:
         return SERVICEABLE_HUBS[:6]
 
-    ql = q.lower()
     results = []
     seen = set()
 
-    # 1. Instant match from popular hubs
-    for hub in SERVICEABLE_HUBS:
-        haystack = f"{hub['label']} {hub['sublabel']} {hub['city']} {hub['pin']} {hub['kw']}".lower()
-        if ql in haystack:
-            key = f"{hub['label'].lower()}|{hub['city'].lower()}"
-            if key not in seen:
-                seen.add(key)
-                results.append(hub)
+    def add_item(item):
+        key = f"{item['label'].lower()}|{(item.get('sublabel') or '')[:25].lower()}"
+        if key not in seen:
+            seen.add(key)
+            results.append(item)
 
-    # 2. All-India Photon search (no restrictive city whitelist!)
-    if len(results) < 8:
+    # 1. Swiggy Google-backed Place Autocomplete (exact colleges, buildings, short-forms like 'sjchs')
+    for it in _swiggy_place_autocomplete_sync(q):
+        add_item(it)
+
+    # 2. Zomato Location Search (exact delivery subzones)
+    if len(results) < 7:
+        for it in _zomato_location_search_sync(q):
+            add_item(it)
+
+    # 3. Photon fallback if both returned very few
+    if len(results) < 4:
         try:
             encoded = urllib.parse.quote(q)
-            photon_url = f"https://photon.komoot.io/api/?q={encoded}&limit=10&bbox=68.1,6.5,97.4,35.7&lang=en"
+            photon_url = f"https://photon.komoot.io/api/?q={encoded}&limit=6&bbox=68.1,6.5,97.4,35.7&lang=en"
             data = _http_get_json(photon_url, timeout=4)
             for feat in data.get("features", []):
                 props = feat.get("properties", {})
@@ -248,72 +358,23 @@ def _search_indian_locations_sync(query: str):
                 if len(coords) < 2:
                     continue
                 lng, lat = float(coords[0]), float(coords[1])
-
-                name = _clean_admin_name(props.get("name") or props.get("locality") or props.get("city") or props.get("postcode") or "")
+                name = _clean_admin_name(props.get("name") or props.get("locality") or props.get("city") or "")
                 city = _clean_admin_name(props.get("city") or props.get("town") or props.get("county") or props.get("district") or name)
                 state = _clean_admin_name(props.get("state") or "")
                 postcode = props.get("postcode") or ""
-
                 if not name:
                     continue
-
                 sub_parts = [p for p in [city if city.lower() != name.lower() else "", state, postcode] if p]
-                key = f"{name.lower()}|{city.lower()}"
-                if key in seen:
-                    continue
-                seen.add(key)
-
-                results.append({
+                add_item({
                     "label": name,
                     "sublabel": ", ".join(sub_parts) or "India",
                     "city": city,
+                    "place_id": "",
                     "lat": round(lat, 5),
                     "lng": round(lng, 5),
                 })
-                if len(results) >= 8:
-                    break
         except Exception as e:
             print("Photon suggest fallback:", e)
-
-    # 3. Nominatim fallback (especially great for 6-digit Indian pincodes & smaller towns)
-    if len(results) < 4:
-        try:
-            encoded = urllib.parse.quote(q)
-            nom_url = f"https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&addressdetails=1&limit=5&q={encoded}"
-            data = _http_get_json(nom_url, timeout=4)
-            for item in data:
-                addr = item.get("address", {})
-                name = _clean_admin_name(
-                    addr.get("suburb")
-                    or addr.get("neighbourhood")
-                    or addr.get("village")
-                    or addr.get("town")
-                    or addr.get("city")
-                    or item.get("display_name", "").split(",")[0]
-                )
-                city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or addr.get("county") or name)
-                state = _clean_admin_name(addr.get("state") or "")
-                postcode = addr.get("postcode") or ""
-
-                if not name:
-                    continue
-                key = f"{name.lower()}|{city.lower()}"
-                if key in seen:
-                    continue
-                seen.add(key)
-
-                sub_parts = [p for p in [city if city.lower() != name.lower() else "", state, postcode] if p]
-                results.append({
-                    "label": name,
-                    "sublabel": ", ".join(sub_parts) or "India",
-                    "city": city,
-                    "lat": round(float(item["lat"]), 5),
-                    "lng": round(float(item["lon"]), 5),
-                })
-                if len(results) >= 8:
-                    break
-        except Exception as e:
-            print("Nominatim suggest fallback:", e)
 
     return results[:8]
 
@@ -323,12 +384,7 @@ def _reverse_geocode_sync(lat: float, lng: float):
         data = _http_get_json(url, timeout=4)
         addr = data.get("address", {})
         area = _clean_admin_name(
-            addr.get("suburb")
-            or addr.get("neighbourhood")
-            or addr.get("village")
-            or addr.get("town")
-            or addr.get("city")
-            or "Current Area"
+            addr.get("suburb") or addr.get("neighbourhood") or addr.get("village") or addr.get("town") or addr.get("city") or "Current Area"
         )
         city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or area)
         state = _clean_admin_name(addr.get("state") or "")
@@ -402,6 +458,13 @@ async def health():
 async def suggest_location(q: str = Query("", max_length=100)):
     items = await asyncio.to_thread(_search_indian_locations_sync, q)
     return {"suggestions": items}
+
+@app.get("/api/resolve-place")
+async def resolve_place(place_id: str = Query(..., max_length=200)):
+    info = await asyncio.to_thread(_swiggy_resolve_place_id_sync, place_id)
+    if not info:
+        raise HTTPException(status_code=404, detail="Could not resolve place coordinates.")
+    return info
 
 @app.get("/api/reverse-geocode")
 async def reverse_geocode(lat: float, lng: float):
