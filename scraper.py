@@ -87,11 +87,12 @@ NON_AREA_TOKENS = {
     "east", "west", "north", "south", "road", "marg", "lane", "street", "nagar",
     "colony", "sector", "phase", "block", "area", "mall", "plaza", "tower",
     "opp", "near", "main", "new", "old", "upper", "lower", "central", "city",
-    "town", "locality", "station", "chowk", "circle", "cross", "gate", "college",
-    "university", "hospital", "garden", "park", "complex", "building", "chawl",
-    "society", "residency", "heights", "hights", "square", "center", "centre",
-    "india", "maharashtra", "gujarat", "karnataka", "delhi", "tamil", "nadu",
-    "telangana", "bengal", "pradesh", "rajasthan", "kerala", "punjab", "haryana",
+    "town", "locality", "station", "railway", "chowk", "circle", "cross", "gate",
+    "college", "university", "hospital", "garden", "park", "complex", "building",
+    "chawl", "society", "residency", "heights", "hights", "square", "center",
+    "centre", "vihar", "pada", "india", "maharashtra", "gujarat", "karnataka",
+    "delhi", "tamil", "nadu", "telangana", "bengal", "pradesh", "rajasthan",
+    "kerala", "punjab", "haryana",
 }
 
 JOINABLE_SUFFIXES = {"gate", "baug", "bagh", "wadi", "puri", "nagar", "ganj", "chowk", "bazar", "bazaar"}
@@ -301,12 +302,22 @@ def _extract_zomato_rest_slug(store_url: str) -> str:
     return parts[0].lower() if parts else ""
 
 
-def _resolve_initial_zomato_city_slug(location: str, lat=None, lng=None) -> str:
+def _resolve_initial_zomato_city_slug(location: str, live_cities: list = None, lat=None, lng=None) -> str:
+    if live_cities:
+        first_c = re.sub(r"[^a-z0-9]+", "-", live_cities[0].lower().strip()).strip("-")
+        if first_c:
+            if first_c in ("bengaluru", "bangalore"):
+                return "bangalore"
+            if first_c in ("delhi", "new-delhi", "noida", "gurgaon", "gurugram", "faridabad", "ghaziabad"):
+                return "ncr"
+            return first_c
+
     if lat is not None and lng is not None:
         if 18.85 <= lat <= 19.86 and 72.65 <= lng <= 73.30:
             return "mumbai"
         if 28.35 <= lat <= 28.90 and 76.80 <= lng <= 77.60:
             return "ncr"
+
     low = (location or "").lower().strip()
     if low in ("bengaluru", "bangalore"):
         return "bangalore"
@@ -374,7 +385,7 @@ def _expand_area_text_to_slugs(text: str) -> list:
     return out
 
 
-# ---------------- 1. SWIGGY LIVE ENGINE ----------------
+# ---------------- 1. SWIGGY ALL-INDIA LIVE ENGINE ----------------
 def is_swiggy_unserviceable(data: dict) -> bool:
     if not isinstance(data, dict):
         return True
@@ -435,7 +446,23 @@ def _is_swiggy_rest_deliverable(rest_info: dict, dist_km: float) -> bool:
     return True
 
 
-def extract_swiggy_candidates(obj, candidates, area_counter: Counter, raw_city_slug: str, user_lat=None, user_lng=None, current_rest=None):
+def _record_swiggy_city(rest_info: dict, city_counter: Counter):
+    slugs = rest_info.get("slugs") if isinstance(rest_info.get("slugs"), dict) else {}
+    c_slug = (slugs.get("city") or "").strip().lower()
+    if c_slug and len(c_slug) >= 3:
+        city_counter[c_slug] += 1
+
+
+def extract_swiggy_candidates(
+    obj,
+    candidates,
+    area_counter: Counter,
+    city_counter: Counter,
+    raw_city_slug: str,
+    user_lat=None,
+    user_lng=None,
+    current_rest=None,
+):
     if isinstance(obj, dict):
         rest_obj = obj.get("restaurant")
         if isinstance(rest_obj, dict):
@@ -456,6 +483,7 @@ def extract_swiggy_candidates(obj, candidates, area_counter: Counter, raw_city_s
                     if not _is_swiggy_rest_deliverable(rest_info, dist_km):
                         return
 
+                    _record_swiggy_city(rest_info, city_counter)
                     area_name = clean_name(rest_info.get("areaName") or "")
                     loc_name = clean_name(rest_info.get("locality") or "")
                     if area_name and len(area_name) >= 3:
@@ -480,13 +508,13 @@ def extract_swiggy_candidates(obj, candidates, area_counter: Counter, raw_city_s
                     return
 
         for v in obj.values():
-            extract_swiggy_candidates(v, candidates, area_counter, raw_city_slug, user_lat, user_lng, current_rest)
+            extract_swiggy_candidates(v, candidates, area_counter, city_counter, raw_city_slug, user_lat, user_lng, current_rest)
     elif isinstance(obj, list):
         for item in obj:
-            extract_swiggy_candidates(item, candidates, area_counter, raw_city_slug, user_lat, user_lng, current_rest)
+            extract_swiggy_candidates(item, candidates, area_counter, city_counter, raw_city_slug, user_lat, user_lng, current_rest)
 
 
-def extract_swiggy_restaurants(obj, out_list: list, seen_ids: set, area_counter: Counter, user_lat=None, user_lng=None):
+def extract_swiggy_restaurants(obj, out_list: list, seen_ids: set, area_counter: Counter, city_counter: Counter, user_lat=None, user_lng=None):
     if isinstance(obj, dict):
         info = obj.get("info")
         if isinstance(info, dict) and info.get("id") and info.get("name") and (info.get("cuisines") or info.get("avgRating")):
@@ -495,15 +523,16 @@ def extract_swiggy_restaurants(obj, out_list: list, seen_ids: set, area_counter:
                 dist_km = _swiggy_rest_distance(info, user_lat, user_lng)
                 if _is_swiggy_rest_deliverable(info, dist_km):
                     seen_ids.add(rid)
+                    _record_swiggy_city(info, city_counter)
                     area_name = clean_name(info.get("areaName") or "")
                     if area_name and len(area_name) >= 3:
                         area_counter[area_name] += 1
                     out_list.append({"id": rid, "info": info, "distance_km": dist_km})
         for v in obj.values():
-            extract_swiggy_restaurants(v, out_list, seen_ids, area_counter, user_lat, user_lng)
+            extract_swiggy_restaurants(v, out_list, seen_ids, area_counter, city_counter, user_lat, user_lng)
     elif isinstance(obj, list):
         for item in obj:
-            extract_swiggy_restaurants(item, out_list, seen_ids, area_counter, user_lat, user_lng)
+            extract_swiggy_restaurants(item, out_list, seen_ids, area_counter, city_counter, user_lat, user_lng)
 
 
 def extract_swiggy_menu_dishes(obj, dishes: list, seen: set):
@@ -579,6 +608,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
     results = []
     seen_keys = set()
     area_counter = Counter()
+    city_counter = Counter()
     raw_city_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
 
     loc_cookie = urllib.parse.quote(json.dumps({
@@ -636,7 +666,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
         data_b = call_search(get_short_brand_query(brand, dish), tab="DISH")
         if data_b and not is_swiggy_unserviceable(data_b):
             cand_b = []
-            extract_swiggy_candidates(data_b, cand_b, area_counter, raw_city_slug, lat, lng)
+            extract_swiggy_candidates(data_b, cand_b, area_counter, city_counter, raw_city_slug, lat, lng)
             picked_b = pick_swiggy_items(cand_b, dish, brand=brand, limit=4)
             add_items(picked_b)
             has_target_brand = any(brands_are_same(it["restaurant"], brand) for it in results)
@@ -645,7 +675,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
             data_r = call_search(brand, tab="RESTAURANT")
             if data_r and not is_swiggy_unserviceable(data_r):
                 rests = []
-                extract_swiggy_restaurants(data_r, rests, set(), area_counter, lat, lng)
+                extract_swiggy_restaurants(data_r, rests, set(), area_counter, city_counter, lat, lng)
                 matching_rests = [r for r in rests if brands_are_same(r["info"].get("name", ""), brand)]
                 matching_rests.sort(key=lambda r: r["distance_km"])
 
@@ -686,16 +716,22 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
     data_g = call_search(dish, tab="DISH")
     if data_g and not is_swiggy_unserviceable(data_g):
         cand_g = []
-        extract_swiggy_candidates(data_g, cand_g, area_counter, raw_city_slug, lat, lng)
+        extract_swiggy_candidates(data_g, cand_g, area_counter, city_counter, raw_city_slug, lat, lng)
         add_items(pick_swiggy_items(cand_g, dish, brand=brand, limit=8))
 
     top_areas = [name for name, _ in area_counter.most_common(6)]
-    return results, top_areas
+    top_cities = [c for c, _ in city_counter.most_common(3)]
+    return results, top_areas, top_cities
 
 
-# ---------------- 2. ZOMATO ZERO-HARDCODING DYNAMIC ENGINE ----------------
-def _build_dynamic_locality_slugs(target_areas: list, live_areas: list, area: str, location: str = "") -> list:
+# ---------------- 2. ZOMATO ALL-INDIA DYNAMIC ENGINE ----------------
+def _build_dynamic_locality_slugs(target_areas: list, live_areas: list, live_cities: list, area: str, location: str = "") -> list:
     slugs = []
+
+    def push_raw(s: str):
+        s = re.sub(r"-+", "-", (s or "").lower().strip("-"))
+        if s and len(s) >= 3 and s not in slugs:
+            slugs.append(s)
 
     def push_many(text: str):
         for s in _expand_area_text_to_slugs(text):
@@ -708,14 +744,19 @@ def _build_dynamic_locality_slugs(target_areas: list, live_areas: list, area: st
     for la in (live_areas or []):
         push_many(la)
 
+    # For Tier-2/3 towns (e.g. Dahanu, Vapi, Anand), Zomato uses '<city>-locality' and '<city>'
+    for lc in (live_cities or []):
+        push_raw(f"{lc}-locality")
+        push_raw(lc)
+
     for seg in (area or "").split(","):
         push_many(seg)
 
     if location:
         push_many(location)
         loc_s = re.sub(r"[^a-z0-9]+", "-", location.lower().strip()).strip("-")
-        if loc_s and f"{loc_s}-locality" not in slugs:
-            slugs.append(f"{loc_s}-locality")
+        if loc_s:
+            push_raw(f"{loc_s}-locality")
 
     return slugs[:10]
 
@@ -942,14 +983,15 @@ def _fetch_zomato_sync(
     lng: float = None,
     target_areas: list = None,
     live_areas: list = None,
+    live_cities: list = None,
     peer_entries: list = None,
 ):
     items = []
-    city_slug = _resolve_initial_zomato_city_slug(location, lat, lng)
+    city_slug = _resolve_initial_zomato_city_slug(location, live_cities, lat, lng)
     if not city_slug:
         return items
 
-    locality_slugs = _build_dynamic_locality_slugs(target_areas, live_areas, area, location)
+    locality_slugs = _build_dynamic_locality_slugs(target_areas, live_areas, live_cities, area, location)
     session = curl_requests.Session(impersonate="chrome")
 
     if lat is not None and lng is not None:
@@ -980,16 +1022,18 @@ def _fetch_zomato_sync(
         except Exception:
             return ""
 
-    # Step 1: Resolve Zomato's TRUE city_slug & sublocality from GPS
+    # Step 1: Resolve Zomato's TRUE city_slug & sublocality from GPS + Swiggy's live city
     city_id = ZOMATO_CITY_IDS.get(city_slug)
     entity_id = city_id
     entity_type = "city"
-    verified_city = city_slug in ZOMATO_CITY_IDS
 
     loc_queries = []
     if lat is not None and lng is not None:
         loc_queries.append(f"https://www.zomato.com/webroutes/location/search?lat={lat}&lon={lng}")
-    if locality_slugs:
+    if live_cities:
+        lc_q = urllib.parse.quote(live_cities[0].replace("-", " "))
+        loc_queries.append(f"https://www.zomato.com/webroutes/location/search?q={lc_q}")
+    elif locality_slugs:
         first_loc_text = locality_slugs[0].replace("-", " ")
         loc_q_str = urllib.parse.quote(f"{first_loc_text} {location}".strip())
         loc_queries.append(f"https://www.zomato.com/webroutes/location/search?q={loc_q_str}")
@@ -1010,7 +1054,6 @@ def _fetch_zomato_sync(
                         parts = order_u.split("/")
                         if parts and parts[0]:
                             city_slug = parts[0].lower()
-                            verified_city = True
                         if len(parts) >= 2 and parts[1] not in ("delivery", "restaurants"):
                             sub_slug = parts[1].replace("-restaurants", "")
                             if sub_slug and sub_slug not in locality_slugs:
@@ -1018,6 +1061,13 @@ def _fetch_zomato_sync(
                     break
             except Exception:
                 pass
+
+    # Build deduplicated city slug list (Zomato GPS city + Swiggy live city for Tier-2/3 safety)
+    city_slug_options = [city_slug]
+    for lc in (live_cities or []):
+        lc_clean = re.sub(r"[^a-z0-9]+", "-", lc.lower().strip()).strip("-")
+        if lc_clean and lc_clean not in city_slug_options:
+            city_slug_options.append(lc_clean)
 
     top_loc_text = locality_slugs[0].replace("-", " ") if locality_slugs else location
     is_exclusive = bool(get_exclusive_owner(dish))
@@ -1089,18 +1139,19 @@ def _fetch_zomato_sync(
             if not pb_slugs:
                 continue
             loc_options = _expand_area_text_to_slugs(pb_loc)[:2] or locality_slugs[:2]
-            for loc_s in loc_options:
-                u = f"https://www.zomato.com/{city_slug}/{pb_slugs[0]}-{loc_s}/order"
-                if u not in seen_gen_urls:
-                    seen_gen_urls.add(u)
-                    general_outlets.append({
-                        "url": u,
-                        "name": pb_name,
-                        "lat": None,
-                        "lng": None,
-                        "from_local": True,
-                        "is_peer": True,
-                    })
+            for c_sl in city_slug_options[:2]:
+                for loc_s in loc_options:
+                    u = f"https://www.zomato.com/{c_sl}/{pb_slugs[0]}-{loc_s}/order"
+                    if u not in seen_gen_urls:
+                        seen_gen_urls.add(u)
+                        general_outlets.append({
+                            "url": u,
+                            "name": pb_name,
+                            "lat": None,
+                            "lng": None,
+                            "from_local": True,
+                            "is_peer": True,
+                        })
 
     def url_locality_rank(url_str: str) -> int:
         slug_body = _extract_zomato_rest_slug(url_str)
@@ -1143,20 +1194,14 @@ def _fetch_zomato_sync(
             "dist_km": dist_km,
         }
 
-    # Step 3: Target Brand Lookup
+    # Step 3: Target Brand Lookup (All-India Metro + Tier-2/3 City Slug Safe)
     if brand:
         b_variants = _brand_slug_variants(brand)
         candidate_objs = []
         seen_c = set()
 
-        city_slug_options = [city_slug]
-        if not verified_city:
-            raw_loc_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
-            if raw_loc_slug and raw_loc_slug not in city_slug_options:
-                city_slug_options.append(raw_loc_slug)
-
-        for c_sl in city_slug_options:
-            for suffix in ("", "-1", "-2"):
+        for suffix in ("", "-1", "-2"):
+            for c_sl in city_slug_options[:2]:
                 for loc_s in locality_slugs[:6]:
                     for bv in b_variants[:2]:
                         u = f"https://www.zomato.com/{c_sl}/{bv}{suffix}-{loc_s}/order"
@@ -1312,7 +1357,7 @@ async def fetch_all_prices(dish: str, location: str, brand: str = "", lat=None, 
     if lat is None or lng is None:
         return []
 
-    swiggy_res, live_areas = await asyncio.to_thread(
+    swiggy_res, live_areas, live_cities = await asyncio.to_thread(
         _fetch_swiggy_sync, dish, location, brand, lat, lng, area or location
     )
 
@@ -1346,12 +1391,13 @@ async def fetch_all_prices(dish: str, location: str, brand: str = "", lat=None, 
         lng,
         target_areas,
         live_areas,
+        live_cities,
         peer_entries,
     )
 
     combined = (swiggy_res or []) + (zomato_res or [])
     print(
-        f"Live HTTP results ({area or location} | target_areas={target_areas} | areas={live_areas} @ {lat},{lng}): "
+        f"Live HTTP results ({area or location} | cities={live_cities} | target_areas={target_areas} @ {lat},{lng}): "
         f"Swiggy={len(swiggy_res or [])}, Zomato={len(zomato_res or [])}"
     )
     return combined
