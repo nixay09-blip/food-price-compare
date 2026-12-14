@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from typing import Optional
 import asyncio
+import gzip
 import json
 import os
 import re
@@ -34,6 +35,15 @@ CACHE = {}
 CACHE_TTL = 300
 SCRAPE_LOCK = asyncio.Lock()
 
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
+SWIGGY_HOME = "https://www.swiggy.com/"
+ZOMATO_HOME = "https://www.zomato.com/"
+
 SWIGGY_SESSION = curl_requests.Session(impersonate="chrome")
 SWIGGY_WARMED = False
 
@@ -41,10 +51,10 @@ def _get_swiggy_session():
     global SWIGGY_WARMED
     if not SWIGGY_WARMED:
         try:
-            SWIGGY_SESSION.get("https://www.swiggy.com/", timeout=4)
+            SWIGGY_SESSION.get(SWIGGY_HOME, timeout=4)
             SWIGGY_WARMED = True
-        except Exception:
-            pass
+        except Exception as e:
+            print("Swiggy session warm warning:", e)
     return SWIGGY_SESSION
 
 POPULAR_DISHES = [
@@ -146,7 +156,6 @@ def _clean_admin_name(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip(" ,")
 
 def _canonical_aggregator_city(city: str, lat: Optional[float] = None, lng: Optional[float] = None) -> str:
-    """Maps Mumbai suburbs (Andheri, Bandra, Juhu, Borivali) -> Mumbai so Zomato URLs resolve properly."""
     if lat is not None and lng is not None:
         if 18.88 <= lat <= 19.31 and 72.77 <= lng <= 73.03:
             return "Mumbai"
@@ -163,108 +172,109 @@ def _canonical_aggregator_city(city: str, lat: Optional[float] = None, lng: Opti
         return "Mumbai"
     return _clean_admin_name(city)
 
-def _http_get_json(url: str, timeout: int = 4):
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-            "Accept": "application/json",
-        },
-    )
+def _http_get_json(url: str, timeout: int = 4, extra_headers: dict = None):
+    headers = {
+        "User-Agent": BROWSER_UA,
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Encoding": "gzip",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read()
+        if resp.headers.get("Content-Encoding", "").lower() == "gzip" or raw[:2] == b"\x1f\x8b":
+            try:
+                raw = gzip.decompress(raw)
+            except Exception:
+                pass
+        return json.loads(raw.decode("utf-8", errors="ignore"))
 
-# ---------- SWIGGY (GOOGLE PLACES) + ARCGIS + ZOMATO AUTOCOMPLETE ----------
-def _swiggy_place_autocomplete_sync(query: str):
+# ---------- SWIGGY (GOOGLE PLACES) + ZOMATO + ARCGIS AUTOCOMPLETE ----------
+def _swiggy_fetch_json(url: str):
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Referer": SWIGGY_HOME,
+        "Origin": "https://www.swiggy.com",
+        "__fetch_req__": "true",
+    }
     try:
         sess = _get_swiggy_session()
-        url = f"https://www.swiggy.com/dapi/misc/place-autocomplete?input={urllib.parse.quote(query)}&types="
-        r = sess.get(
-            url,
-            headers={
-                "Accept": "application/json, text/plain, */*",
-                "Referer": "https://www.swiggy.com/",
-                "Origin": "https://www.swiggy.com",
-                "__fetch_req__": "true",
-            },
-            timeout=4,
-        )
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        out = []
-        for p in data.get("data") or []:
-            sf = p.get("structured_formatting") or {}
-            main_text = sf.get("main_text") or (p.get("description") or "").split(",")[0]
-            sec_text = sf.get("secondary_text") or p.get("description") or ""
-            place_id = p.get("place_id") or ""
-            if not main_text or not place_id:
-                continue
-            out.append({
-                "label": main_text.strip(),
-                "sublabel": sec_text.strip(),
-                "city": "",
-                "place_id": place_id,
-                "magic_key": "",
-                "lat": None,
-                "lng": None,
-                "source": "swiggy",
-            })
-        return out[:6]
+        r = sess.get(url, headers=headers, timeout=4)
+        if r.status_code == 200 and r.text.strip().startswith("{"):
+            return r.json()
+        print(f"Swiggy curl status {r.status_code} for {url[:65]}")
     except Exception as e:
-        print("Swiggy autocomplete warning:", e)
+        print("Swiggy curl warning:", e)
+
+    # Fallback via urllib (same client that works cleanly on Render for Swiggy search)
+    try:
+        return _http_get_json(url, timeout=4, extra_headers=headers)
+    except Exception as e:
+        print("Swiggy urllib fallback warning:", e)
+        return None
+
+def _swiggy_place_autocomplete_sync(query: str):
+    url = f"https://www.swiggy.com/dapi/misc/place-autocomplete?input={urllib.parse.quote(query)}&types="
+    data = _swiggy_fetch_json(url)
+    if not isinstance(data, dict):
         return []
+    out = []
+    for p in data.get("data") or []:
+        sf = p.get("structured_formatting") or {}
+        main_text = sf.get("main_text") or (p.get("description") or "").split(",")[0]
+        sec_text = sf.get("secondary_text") or p.get("description") or ""
+        place_id = p.get("place_id") or ""
+        if not main_text or not place_id:
+            continue
+        out.append({
+            "label": main_text.strip(),
+            "sublabel": sec_text.strip(),
+            "city": "",
+            "place_id": place_id,
+            "magic_key": "",
+            "lat": None,
+            "lng": None,
+            "source": "swiggy",
+        })
+    return out[:6]
 
 def _swiggy_resolve_place_id_sync(place_id: str):
-    try:
-        sess = _get_swiggy_session()
-        url = f"https://www.swiggy.com/dapi/misc/address-recommend?place_id={urllib.parse.quote(place_id)}"
-        r = sess.get(
-            url,
-            headers={
-                "Accept": "application/json, text/plain, */*",
-                "Referer": "https://www.swiggy.com/",
-                "Origin": "https://www.swiggy.com",
-                "__fetch_req__": "true",
-            },
-            timeout=4,
-        )
-        if r.status_code != 200:
-            return None
-        items = r.json().get("data") or []
-        if not items:
-            return None
-        first = items[0]
-        loc = (first.get("geometry") or {}).get("location") or {}
-        lat, lng = loc.get("lat"), loc.get("lng")
-        if lat is None or lng is None:
-            return None
-
-        city = ""
-        sublocality = ""
-        for comp in first.get("address_components") or []:
-            types = comp.get("types") or []
-            if "locality" in types and not city:
-                city = _clean_admin_name(comp.get("long_name", ""))
-            elif ("sublocality_level_1" in types or "sublocality" in types) and not sublocality:
-                sublocality = _clean_admin_name(comp.get("long_name", ""))
-            elif "administrative_area_level_2" in types and not city:
-                city = _clean_admin_name(comp.get("long_name", ""))
-
-        lat_f, lng_f = round(float(lat), 5), round(float(lng), 5)
-        canonical_city = _canonical_aggregator_city(city or sublocality, lat_f, lng_f)
-        formatted = first.get("formatted_address") or ""
-        area_name = sublocality or formatted.split(",")[0].strip()
-        return {
-            "label": area_name or canonical_city,
-            "sublabel": formatted,
-            "city": canonical_city,
-            "lat": lat_f,
-            "lng": lng_f,
-        }
-    except Exception as e:
-        print("Swiggy resolve place error:", e)
+    url = f"https://www.swiggy.com/dapi/misc/address-recommend?place_id={urllib.parse.quote(place_id)}"
+    data = _swiggy_fetch_json(url)
+    if not isinstance(data, dict):
         return None
+    items = data.get("data") or []
+    if not items:
+        return None
+    first = items[0]
+    loc = (first.get("geometry") or {}).get("location") or {}
+    lat, lng = loc.get("lat"), loc.get("lng")
+    if lat is None or lng is None:
+        return None
+
+    city = ""
+    sublocality = ""
+    for comp in first.get("address_components") or []:
+        types = comp.get("types") or []
+        if "locality" in types and not city:
+            city = _clean_admin_name(comp.get("long_name", ""))
+        elif ("sublocality_level_1" in types or "sublocality" in types) and not sublocality:
+            sublocality = _clean_admin_name(comp.get("long_name", ""))
+        elif "administrative_area_level_2" in types and not city:
+            city = _clean_admin_name(comp.get("long_name", ""))
+
+    lat_f, lng_f = round(float(lat), 5), round(float(lng), 5)
+    canonical_city = _canonical_aggregator_city(city or sublocality, lat_f, lng_f)
+    formatted = first.get("formatted_address") or ""
+    area_name = sublocality or formatted.split(",")[0].strip()
+    return {
+        "label": area_name or canonical_city,
+        "sublabel": formatted,
+        "city": canonical_city,
+        "lat": lat_f,
+        "lng": lng_f,
+    }
 
 def _arcgis_india_suggest_sync(query: str):
     try:
@@ -339,7 +349,7 @@ def _zomato_location_search_sync(query: str):
             impersonate="chrome",
             headers={
                 "Accept": "application/json, text/plain, */*",
-                "Referer": "https://www.zomato.com/",
+                "Referer": ZOMATO_HOME,
                 "x-requested-with": "XMLHttpRequest",
             },
             timeout=4,
@@ -422,15 +432,21 @@ def _search_indian_locations_sync(query: str):
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         f_sw = pool.submit(_swiggy_place_autocomplete_sync, q)
-        f_arc = pool.submit(_arcgis_india_suggest_sync, q)
         f_zm = pool.submit(_zomato_location_search_sync, q)
+        f_arc = pool.submit(_arcgis_india_suggest_sync, q)
 
-        for it in f_sw.result():
+        sw_items = f_sw.result()
+        zm_items = f_zm.result()
+        arc_items = f_arc.result()
+
+        for it in sw_items:
             add_item(it)
-        for it in f_arc.result():
+        for it in zm_items:
             add_item(it)
-        for it in f_zm.result():
-            add_item(it)
+        # Only mix ArcGIS fallback if Swiggy & Zomato returned fewer than 3 matches
+        if len(results) < 3:
+            for it in arc_items:
+                add_item(it)
 
     return results[:8]
 
