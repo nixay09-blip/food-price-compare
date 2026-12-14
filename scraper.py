@@ -17,6 +17,8 @@ ZOMATO_CITY_IDS = {
 }
 
 NEIGHBORHOOD_HINTS = {
+    "dahanu": ["dahanu-locality", "dahanu-city", "malyan"],
+    "palghar": ["palghar", "mahim-road", "vevoor"],
     "juhu": ["juhu", "vile-parle-east", "vile-parle-west", "santacruz-west", "khar-west", "andheri-west"],
     "vile parle": ["vile-parle-east", "vile-parle-west", "juhu", "santacruz-east", "andheri-east"],
     "girgaon": ["charni-road", "girgaon", "girgaum", "opera-house", "marine-lines", "grant-road"],
@@ -24,7 +26,6 @@ NEIGHBORHOOD_HINTS = {
     "csmt": ["fort", "csmt", "churchgate", "marine-lines", "colaba"],
     "bandra": ["bandra-west", "bandra-east", "khar", "khar-west", "pali-hill"],
     "andheri": ["andheri-west", "andheri-east", "lokhandwala", "versova", "juhu"],
-    "palghar": ["palghar", "mahim-road", "vevoor"],
 }
 
 ADDON_KEYWORDS = [
@@ -268,7 +269,6 @@ def extract_swiggy_candidates(obj, candidates, raw_city_slug: str, user_lat=None
                 if price > 0:
                     rest_info = current_rest or {}
 
-                    # Strict delivery area & open check so "outside delivery area" outlets never appear
                     if rest_info.get("availability", {}).get("opened") is False:
                         return
                     if rest_info.get("unserviceable") is True:
@@ -559,6 +559,18 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
     locality_slugs = _expand_locality_slugs(area)
     session = curl_requests.Session(impersonate="chrome")
 
+    # Inject user's exact GPS coordinates into Zomato cookies so server-side checks resolve delivery
+    if lat is not None and lng is not None:
+        session.cookies.set("lat", str(lat), domain=".zomato.com", path="/")
+        session.cookies.set("lon", str(lng), domain=".zomato.com", path="/")
+        zloc_payload = urllib.parse.quote(json.dumps({
+            "lat": lat,
+            "lon": lng,
+            "address": area or location,
+            "city_name": location,
+        }))
+        session.cookies.set("zlocation", zloc_payload, domain=".zomato.com", path="/")
+
     def z_get(url: str, is_api: bool = False) -> str:
         headers = {
             "Accept": "application/json, text/plain, */*" if is_api else "text/html,application/xhtml+xml,*/*",
@@ -575,7 +587,6 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
         except Exception:
             return ""
 
-    # Warm Zomato session cookies
     z_get(f"https://www.zomato.com/{city_slug}/delivery", is_api=False)
 
     # Step 1: Resolve Zomato exact GPS location context
@@ -606,7 +617,7 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
     discovered_outlets = []
     seen_urls = set()
 
-    # Step 2: Query Zomato's GPS-aware autoSuggest API + JSON getPage delivery search
+    # Step 2: Query Zomato's GPS-aware autoSuggest API
     search_terms = [brand, f"{brand} {area}"] if brand else [dish, get_main_category(dish)]
     for sq in [s.strip() for s in search_terms if s.strip()]:
         params = f"q={urllib.parse.quote(sq)}"
@@ -623,7 +634,7 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
         if discovered_outlets:
             break
 
-    # Step 3: Fetch Zomato JSON search page (/webroutes/getPage?page_url=/mumbai/delivery?q=...)
+    # Step 3: Fetch Zomato JSON search page
     q_param = urllib.parse.quote(brand or dish)
     gp_search = z_get(
         f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(f'/{city_slug}/delivery?q={q_param}')}",
@@ -658,7 +669,7 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
                 break
         return (gps_dist, loc_rank)
 
-    # Step 4: Branded queries -> Pick nearest deliverable outlet
+    # Step 4: Branded queries -> 2-pass check (deliverable first, fallback to nearest locality outlet)
     if brand:
         b_variants = _brand_slug_variants(brand)
         brand_outlets = [o for o in discovered_outlets if any(bv in o["url"].lower() for bv in b_variants)]
@@ -674,18 +685,18 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
                         probe_urls.append(u)
 
         ordered_urls = [o["url"] for o in brand_outlets] + probe_urls
+        fallback_menu_candidate = None
 
         for store_url in ordered_urls[:8]:
             order_path = store_url.replace("https://www.zomato.com", "")
             raw_data = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(order_path)}", is_api=True)
-            if raw_data and "does not deliver" in raw_data.lower():
-                continue
+            is_blocked_msg = bool(raw_data and "does not deliver" in raw_data.lower())
 
             all_dishes = _extract_zomato_menu_from_html_or_json(raw_data) if raw_data else []
             if not all_dishes:
                 raw_html = z_get(store_url, is_api=False)
                 if raw_html and "does not deliver" in raw_html.lower():
-                    continue
+                    is_blocked_msg = True
                 all_dishes = _extract_zomato_menu_from_html_or_json(raw_html) if raw_html else []
 
             if all_dishes:
@@ -707,7 +718,7 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
                             loc_label = ls.replace("-", " ").title()
                             break
                     disp_brand = f"{brand.title()} ({loc_label})" if loc_label else brand.title()
-                    items.append({
+                    built_item = {
                         "app": "Zomato",
                         "restaurant": disp_brand,
                         "dish_name": exact_name,
@@ -717,8 +728,15 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
                         "platform_fee": 10,
                         "discount": 0,
                         "url": build_zomato_order_url(store_url, exact_name),
-                    })
-                    break
+                    }
+                    if not is_blocked_msg:
+                        items.append(built_item)
+                        break
+                    elif fallback_menu_candidate is None:
+                        fallback_menu_candidate = built_item
+
+        if not items and fallback_menu_candidate is not None:
+            items.append(fallback_menu_candidate)
 
     # Step 5: General restaurant discovery when no brand specified
     if not get_exclusive_owner(dish) and not items and discovered_outlets:
