@@ -43,168 +43,41 @@ BROWSER_UA = (
     "Chrome/131.0.0.0 Safari/537.36"
 )
 
-POPULAR_DISHES = [
+# Compact starter defaults only for empty-input dropdown (live API handles all typed searches)
+STARTER_DISHES = [
+    {"name": "Margherita Pizza", "tag": "Pizza"},
     {"name": "Crispy Veg Burger", "tag": "Burger"},
     {"name": "McAloo Tikki Burger", "tag": "Burger"},
-    {"name": "Mexican McAloo Tikki Burger", "tag": "Burger"},
-    {"name": "Veg Whopper", "tag": "Burger"},
-    {"name": "Chicken Whopper", "tag": "Burger"},
-    {"name": "McVeggie Burger", "tag": "Burger"},
-    {"name": "McSpicy Paneer Burger", "tag": "Burger"},
-    {"name": "McSpicy Chicken Burger", "tag": "Burger"},
-    {"name": "Paneer Burger", "tag": "Burger"},
-    {"name": "Chicken Burger", "tag": "Burger"},
-    {"name": "Crispy Chicken Burger", "tag": "Burger"},
-    {"name": "Zinger Burger", "tag": "Burger"},
-    {"name": "Margherita Pizza", "tag": "Pizza"},
-    {"name": "Double Cheese Margherita Pizza", "tag": "Pizza"},
-    {"name": "Pizza Mania", "tag": "Pizza"},
-    {"name": "Farmhouse Pizza", "tag": "Pizza"},
-    {"name": "Peppy Paneer Pizza", "tag": "Pizza"},
-    {"name": "Cheese Burst Pizza", "tag": "Pizza"},
-    {"name": "Corn and Cheese Pizza", "tag": "Pizza"},
-    {"name": "Tandoori Paneer Pizza", "tag": "Pizza"},
-    {"name": "Chicken Dominator Pizza", "tag": "Pizza"},
-    {"name": "Pepperoni Pizza", "tag": "Pizza"},
-    {"name": "Garlic Bread", "tag": "Sides"},
-    {"name": "Stuffed Garlic Bread", "tag": "Sides"},
     {"name": "Paneer Biryani", "tag": "Biryani"},
     {"name": "Chicken Dum Biryani", "tag": "Biryani"},
-    {"name": "Veg Dum Biryani", "tag": "Biryani"},
-    {"name": "Hyderabadi Biryani", "tag": "Biryani"},
-    {"name": "Mutton Biryani", "tag": "Biryani"},
-    {"name": "Egg Biryani", "tag": "Biryani"},
     {"name": "Masala Dosa", "tag": "South Indian"},
-    {"name": "Mysore Masala Dosa", "tag": "South Indian"},
-    {"name": "Idli Sambar", "tag": "South Indian"},
-    {"name": "Medu Vada", "tag": "South Indian"},
-    {"name": "Uttapam", "tag": "South Indian"},
-    {"name": "Pav Bhaji", "tag": "Street Food"},
-    {"name": "Vada Pav", "tag": "Street Food"},
-    {"name": "Misal Pav", "tag": "Street Food"},
-    {"name": "Samosa", "tag": "Street Food"},
-    {"name": "Khaman Dhokla", "tag": "Snacks"},
-    {"name": "Pani Puri", "tag": "Street Food"},
-    {"name": "Dabeli", "tag": "Street Food"},
-    {"name": "Chole Bhature", "tag": "North Indian"},
-    {"name": "Rajma Chawal", "tag": "North Indian"},
-    {"name": "Paneer Butter Masala", "tag": "North Indian"},
-    {"name": "Kadhai Paneer", "tag": "North Indian"},
-    {"name": "Shahi Paneer", "tag": "North Indian"},
-    {"name": "Dal Makhani", "tag": "North Indian"},
-    {"name": "Butter Chicken", "tag": "North Indian"},
-    {"name": "Chicken Tikka Masala", "tag": "North Indian"},
-    {"name": "Butter Naan", "tag": "Breads"},
-    {"name": "Veg Thali", "tag": "Thali"},
-    {"name": "Deluxe Thali", "tag": "Thali"},
-    {"name": "Aloo Paratha", "tag": "Paratha"},
-    {"name": "Paneer Paratha", "tag": "Paratha"},
-    {"name": "Veg Hakka Noodles", "tag": "Chinese"},
-    {"name": "Schezwan Noodles", "tag": "Chinese"},
-    {"name": "Veg Fried Rice", "tag": "Chinese"},
-    {"name": "Chicken Fried Rice", "tag": "Chinese"},
-    {"name": "Veg Manchurian", "tag": "Chinese"},
-    {"name": "Paneer Chilli", "tag": "Chinese"},
-    {"name": "Chicken Lollipop", "tag": "Chinese"},
     {"name": "Veg Momos", "tag": "Momos"},
-    {"name": "Paneer Momos", "tag": "Momos"},
-    {"name": "Chicken Momos", "tag": "Momos"},
-    {"name": "Paneer Tikka Roll", "tag": "Rolls"},
-    {"name": "Chicken Kathi Roll", "tag": "Rolls"},
-    {"name": "Chicken Shawarma", "tag": "Rolls"},
-    {"name": "Falafel Wrap", "tag": "Rolls"},
-    {"name": "Grilled Cheese Sandwich", "tag": "Sandwich"},
-    {"name": "Club Sandwich", "tag": "Sandwich"},
-    {"name": "Paneer Tikka Sub", "tag": "Sub"},
-    {"name": "White Sauce Pasta", "tag": "Pasta"},
-    {"name": "Red Sauce Pasta", "tag": "Pasta"},
-    {"name": "Peri Peri Fries", "tag": "Sides"},
-    {"name": "French Fries", "tag": "Sides"},
     {"name": "Cold Coffee", "tag": "Beverages"},
-    {"name": "Iced Latte", "tag": "Beverages"},
-    {"name": "Masala Chai", "tag": "Beverages"},
-    {"name": "Choco Lava Cake", "tag": "Desserts"},
-    {"name": "Chocolate Truffle Cake", "tag": "Desserts"},
-    {"name": "Gulab Jamun", "tag": "Desserts"},
-    {"name": "Belgian Chocolate Waffle", "tag": "Desserts"},
-    {"name": "Brownie", "tag": "Desserts"},
 ]
 
-POPULAR_BRANDS = [
+DIRECT_BRANDS = [
+    {"name": "Domino's Pizza", "tag": "Pizza", "aliases": ["dominos", "domino"], "direct_url": "https://www.dominos.co.in/"},
     {"name": "Burger King", "tag": "Burgers", "aliases": ["bk", "burgerking"], "direct_url": "https://www.burgerking.in/"},
     {"name": "McDonald's", "tag": "Burgers", "aliases": ["mcd", "mcdonalds", "mcdelivery"], "direct_url": "https://www.mcdelivery.co.in/"},
-    {"name": "Domino's Pizza", "tag": "Pizza", "aliases": ["dominos", "domino"], "direct_url": "https://www.dominos.co.in/"},
     {"name": "Pizza Hut", "tag": "Pizza", "aliases": ["pizzahut"], "direct_url": "https://www.pizzahut.co.in/"},
     {"name": "KFC", "tag": "Burgers & Chicken", "aliases": ["kfc"], "direct_url": "https://online.kfc.co.in/"},
-    {"name": "Subway", "tag": "Subs & Salads", "aliases": ["subway"], "direct_url": ""},
     {"name": "La Pino'z Pizza", "tag": "Pizza", "aliases": ["lapinoz", "lapino"], "direct_url": "https://lapinozpizza.in/"},
     {"name": "Oven Story Pizza", "tag": "Pizza", "aliases": ["ovenstory"], "direct_url": "https://www.ovenstory.in/"},
     {"name": "MOJO Pizza", "tag": "Pizza (EatClub)", "aliases": ["mojo", "mojopizza"], "direct_url": "https://eatclub.in/"},
-    {"name": "BOX8", "tag": "Desi Meals (EatClub)", "aliases": ["box8", "eatclub"], "direct_url": "https://eatclub.in/"},
-    {"name": "Wendy's Burgers", "tag": "Burgers", "aliases": ["wendys"], "direct_url": ""},
-    {"name": "Good Flippin' Burgers", "tag": "Burgers", "aliases": ["goodflippin"], "direct_url": ""},
-    {"name": "Burger Singh", "tag": "Burgers", "aliases": ["burgersingh"], "direct_url": ""},
-    {"name": "Jumboking Burgers", "tag": "Burgers", "aliases": ["jumboking", "jk"], "direct_url": ""},
-    {"name": "Popeyes", "tag": "Burgers & Chicken", "aliases": ["popeyes"], "direct_url": ""},
-    {"name": "Taco Bell", "tag": "Mexican", "aliases": ["tacobell"], "direct_url": ""},
+    {"name": "BOX8", "tag": "Meals (EatClub)", "aliases": ["box8", "eatclub"], "direct_url": "https://eatclub.in/"},
     {"name": "Behrouz Biryani", "tag": "Biryani", "aliases": ["behrouz"], "direct_url": "https://www.behrouzbiryani.com/"},
     {"name": "Biryani By Kilo", "tag": "Biryani", "aliases": ["bbk", "biryanibykilo"], "direct_url": "https://biryanibykilo.com/"},
-    {"name": "Biryani Blues", "tag": "Biryani", "aliases": ["biryaniblues"], "direct_url": ""},
-    {"name": "Faasos", "tag": "Wraps & Rolls", "aliases": ["faasos"], "direct_url": ""},
-    {"name": "Wow! Momo", "tag": "Momos", "aliases": ["wowmomo"], "direct_url": ""},
-    {"name": "Chinese Wok", "tag": "Chinese", "aliases": ["chinesewok"], "direct_url": ""},
-    {"name": "Theobroma", "tag": "Bakery & Desserts", "aliases": ["theobroma"], "direct_url": "https://theobroma.in/"},
-    {"name": "Starbucks Coffee", "tag": "Cafe", "aliases": ["starbucks"], "direct_url": ""},
-    {"name": "Chaayos", "tag": "Chai & Snacks", "aliases": ["chaayos"], "direct_url": ""},
-    {"name": "Chai Point", "tag": "Chai & Snacks", "aliases": ["chaipoint"], "direct_url": ""},
-    {"name": "Haldiram's", "tag": "North Indian & Sweets", "aliases": ["haldiram", "haldirams"], "direct_url": ""},
-    {"name": "Bikanervala", "tag": "North Indian & Sweets", "aliases": ["bikanervala"], "direct_url": ""},
-    {"name": "Natural Ice Cream", "tag": "Ice Cream", "aliases": ["naturals"], "direct_url": ""},
-    {"name": "Baskin Robbins", "tag": "Ice Cream", "aliases": ["baskinrobbins", "br"], "direct_url": ""},
-    {"name": "The Belgian Waffle Co.", "tag": "Waffles & Desserts", "aliases": ["belgianwaffle", "waffle"], "direct_url": ""},
-    {"name": "Sweet Truth", "tag": "Desserts", "aliases": ["sweettruth"], "direct_url": ""},
-    {"name": "LunchBox", "tag": "Meals & Thalis", "aliases": ["lunchbox"], "direct_url": ""},
-    {"name": "The Good Bowl", "tag": "Rice Bowls", "aliases": ["goodbowl"], "direct_url": ""},
-    {"name": "California Burrito", "tag": "Mexican", "aliases": ["californiaburrito"], "direct_url": ""},
-    {"name": "Firangi Bake", "tag": "Pasta & Lasagna", "aliases": ["firangibake"], "direct_url": ""},
-    {"name": "Leon's Burgers & Wings", "tag": "Burgers", "aliases": ["leons"], "direct_url": ""},
-    {"name": "Meghana Foods", "tag": "Biryani", "aliases": ["meghana"], "direct_url": ""},
-    {"name": "Paradise Biryani", "tag": "Biryani", "aliases": ["paradise"], "direct_url": ""},
+    {"name": "Theobroma", "tag": "Bakery", "aliases": ["theobroma"], "direct_url": "https://theobroma.in/"},
 ]
 
-SERVICEABLE_HUBS = [
-    {"label": "CSMT (Fort)", "sublabel": "Mumbai, Maharashtra · 400001", "city": "Mumbai", "pin": "400001", "kw": "csmt fort churchgate kala ghoda", "lat": 18.9398, "lng": 72.8355},
-    {"label": "Bandra West", "sublabel": "Mumbai, Maharashtra · 400050", "city": "Mumbai", "pin": "400050", "kw": "bandra khar santacruz", "lat": 19.0596, "lng": 72.8295},
-    {"label": "Connaught Place", "sublabel": "New Delhi, Delhi · 110001", "city": "Delhi", "pin": "110001", "kw": "cp connaught place delhi", "lat": 28.6315, "lng": 77.2167},
-    {"label": "Koramangala", "sublabel": "Bengaluru, Karnataka · 560034", "city": "Bengaluru", "pin": "560034", "kw": "koramangala bangalore bengaluru", "lat": 12.9352, "lng": 77.6245},
-    {"label": "Vesu", "sublabel": "Surat, Gujarat · 395007", "city": "Surat", "pin": "395007", "kw": "vesu piplod surat", "lat": 21.1418, "lng": 72.7709},
-    {"label": "Palghar West", "sublabel": "Palghar, Maharashtra · 401404", "city": "Palghar", "pin": "401404", "kw": "palghar mahim road", "lat": 19.6967, "lng": 72.7699},
+QUICK_HUBS = [
+    {"label": "CSMT (Fort)", "sublabel": "Mumbai, Maharashtra · 400001", "city": "Mumbai", "lat": 18.9398, "lng": 72.8355},
+    {"label": "Bandra West", "sublabel": "Mumbai, Maharashtra · 400050", "city": "Mumbai", "lat": 19.0596, "lng": 72.8295},
+    {"label": "Connaught Place", "sublabel": "New Delhi, Delhi · 110001", "city": "Delhi", "lat": 28.6315, "lng": 77.2167},
+    {"label": "Koramangala", "sublabel": "Bengaluru, Karnataka · 560034", "city": "Bengaluru", "lat": 12.9352, "lng": 77.6245},
+    {"label": "Vesu", "sublabel": "Surat, Gujarat · 395007", "city": "Surat", "lat": 21.1418, "lng": 72.7709},
+    {"label": "Palghar West", "sublabel": "Palghar, Maharashtra · 401404", "city": "Palghar", "lat": 19.6967, "lng": 72.7699},
 ]
-
-METRO_QUICK_CITIES = {
-    "mumbai", "thane", "navi mumbai", "pune", "delhi", "new delhi",
-    "gurugram", "gurgaon", "noida", "ghaziabad", "faridabad",
-    "bengaluru", "bangalore", "hyderabad", "chennai", "kolkata",
-    "ahmedabad", "surat", "jaipur", "chandigarh", "indore", "lucknow", "kochi"
-}
-
-SUBURB_TO_METRO = {
-    "Mumbai": {
-        "andheri", "bandra", "juhu", "vile parle", "santacruz", "khar",
-        "borivali", "kandivali", "malad", "goregaon", "jogeshwari", "dahisar",
-        "dadar", "matunga", "sion", "kurla", "ghatkopar", "powai", "chembur",
-        "mulund", "bhandup", "worli", "parel", "lower parel", "colaba", "fort",
-        "girgaon", "kala ghoda", "churchgate", "marine lines", "byculla",
-    },
-    "Delhi": {"new delhi", "dwarka", "saket", "rohini", "connaught place", "hauz khas", "lajpat nagar"},
-    "Bengaluru": {"bangalore", "koramangala", "indiranagar", "whitefield", "hsr layout", "jayanagar", "marathahalli"},
-    "Pune": {"koregaon park", "hinjewadi", "wakad", "baner", "kothrud", "viman nagar", "hadapsar"},
-    "Hyderabad": {"secunderabad", "gachibowli", "madhapur", "banjara hills", "jubilee hills", "kukatpally"},
-    "Chennai": {"adyar", "anna nagar", "velachery", "tambaram", "mylapore", "t nagar"},
-    "Kolkata": {"salt lake", "new town", "park street", "ballygunge", "howrah"},
-    "Surat": {"vesu", "adajan", "piplod", "athwa", "city light", "varachha", "katargam"},
-    "Ahmedabad": {"navrangpura", "prahlad nagar", "bopal", "sg highway", "satellite"},
-}
 
 
 class SearchRequest(BaseModel):
@@ -226,34 +99,6 @@ def _clean_admin_name(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip(" ,")
 
 
-def _canonical_aggregator_city(city: str, lat: Optional[float] = None, lng: Optional[float] = None) -> str:
-    if lat is not None and lng is not None:
-        if 18.88 <= lat <= 19.31 and 72.77 <= lng <= 73.03:
-            return "Mumbai"
-        if 28.40 <= lat <= 28.88 and 76.84 <= lng <= 77.55:
-            return "Delhi"
-        if 12.80 <= lat <= 13.15 and 77.45 <= lng <= 77.78:
-            return "Bengaluru"
-        if 17.25 <= lat <= 17.56 and 78.25 <= lng <= 78.62:
-            return "Hyderabad"
-        if 18.42 <= lat <= 18.66 and 73.72 <= lng <= 73.98:
-            return "Pune"
-        if 12.88 <= lat <= 13.20 and 80.12 <= lng <= 80.32:
-            return "Chennai"
-        if 22.45 <= lat <= 22.68 and 88.25 <= lng <= 88.48:
-            return "Kolkata"
-        if 21.08 <= lat <= 21.28 and 72.70 <= lng <= 72.92:
-            return "Surat"
-        if 22.92 <= lat <= 23.16 and 72.46 <= lng <= 72.70:
-            return "Ahmedabad"
-
-    c_low = (city or "").lower().strip()
-    for metro, suburbs in SUBURB_TO_METRO.items():
-        if any(re.search(rf"\b{re.escape(sub)}\b", c_low) for sub in suburbs):
-            return metro
-    return _clean_admin_name(city)
-
-
 def _http_get_json(url: str, timeout: int = 4, extra_headers: dict = None):
     headers = {
         "User-Agent": BROWSER_UA,
@@ -273,9 +118,8 @@ def _http_get_json(url: str, timeout: int = 4, extra_headers: dict = None):
         return json.loads(raw.decode("utf-8", errors="ignore"))
 
 
-# ---------- LIVE SWIGGY AUTOCOMPLETE FOR ANY DISH OR BRAND ----------
+# ---------- LIVE SWIGGY AUTOCOMPLETE FOR ANY INDIAN DISH OR BRAND ----------
 def _swiggy_live_suggest_sync(query: str, kind: str = "dish", lat: float = 19.0760, lng: float = 72.8777):
-    """Fetches real-time dish or restaurant suggestions from Swiggy so every Indian dish/brand is searchable."""
     try:
         url = (
             f"https://www.swiggy.com/dapi/restaurants/search/suggest"
@@ -304,14 +148,14 @@ def _swiggy_live_suggest_sync(query: str, kind: str = "dish", lat: float = 19.07
             elif kind == "brand" and stype == "RESTAURANT":
                 seen.add(text.lower())
                 out.append({"name": text, "tag": tag or "Restaurant"})
-            if len(out) >= 6:
+            if len(out) >= 7:
                 break
         return out
     except Exception:
         return []
 
 
-# ---------- GOOGLE PLACES API (NEW) - EXACT COMPARIFY-STYLE SEARCH ----------
+# ---------- GOOGLE PLACES API (NEW) - PRESERVES EXACT SUBLOCALITY ----------
 def _google_places_autocomplete_sync(query: str):
     if not GOOGLE_MAPS_API_KEY:
         return []
@@ -380,26 +224,40 @@ def _google_place_details_sync(place_id: str):
 
         city = ""
         sublocality = ""
+        neighborhood = ""
         for comp in data.get("addressComponents") or []:
             types = comp.get("types") or []
             long_txt = _clean_admin_name(comp.get("longText") or "")
+            if not long_txt:
+                continue
             if "locality" in types and not city:
                 city = long_txt
-            elif ("sublocality_level_1" in types or "sublocality" in types) and not sublocality:
+            elif "sublocality_level_1" in types and not sublocality:
                 sublocality = long_txt
+            elif "sublocality" in types and not sublocality:
+                sublocality = long_txt
+            elif ("sublocality_level_2" in types or "neighborhood" in types) and not neighborhood:
+                neighborhood = long_txt
             elif "administrative_area_level_2" in types and not city:
                 city = long_txt
 
         lat_f, lng_f = round(float(lat), 5), round(float(lng), 5)
-        canonical_city = _canonical_aggregator_city(city or sublocality, lat_f, lng_f)
+        final_city = city or sublocality or neighborhood
         display_name = ((data.get("displayName") or {}).get("text") or "").strip()
         formatted = (data.get("formattedAddress") or "").strip()
-        label = display_name or sublocality or formatted.split(",")[0].strip()
+
+        # Keep true sublocality with road/building name (e.g. "Main Carter Road, Borivali East")
+        primary = display_name or sublocality or formatted.split(",")[0].strip()
+        area_tag = sublocality or neighborhood
+        if area_tag and area_tag.lower() not in primary.lower() and area_tag.lower() != (final_city or "").lower():
+            label = f"{primary}, {area_tag}"
+        else:
+            label = primary
 
         return {
             "label": label,
             "sublabel": formatted,
-            "city": canonical_city,
+            "city": final_city or primary,
             "lat": lat_f,
             "lng": lng_f,
         }
@@ -408,7 +266,7 @@ def _google_place_details_sync(place_id: str):
         return None
 
 
-# ---------- FALLBACKS (ARCGIS + ZOMATO) ----------
+# ---------- FALLBACKS (ZOMATO + ARCGIS + OSM) ----------
 def _arcgis_india_suggest_sync(query: str):
     try:
         url = (
@@ -425,11 +283,10 @@ def _arcgis_india_suggest_sync(query: str):
             parts = [p.strip() for p in full_text.split(",") if p.strip() and p.strip().upper() != "IND"]
             main = parts[0] if parts else full_text
             sub = ", ".join(parts[1:]) if len(parts) > 1 else "India"
-            raw_city = parts[-2] if len(parts) >= 2 else main
             out.append({
                 "label": main,
                 "sublabel": sub,
-                "city": _canonical_aggregator_city(raw_city),
+                "city": _clean_admin_name(parts[-2] if len(parts) >= 2 else main),
                 "place_id": "",
                 "magic_key": magic_key,
                 "full_text": full_text,
@@ -444,7 +301,7 @@ def _arcgis_india_suggest_sync(query: str):
 
 def _arcgis_resolve_sync(text: str, magic_key: str = ""):
     try:
-        params = f"f=json&countryCode=IND&outFields=City,Region,Postal,Place_addr,PlaceName&maxLocations=1&SingleLine={urllib.parse.quote(text)}"
+        params = f"f=json&countryCode=IND&outFields=City,Nbrhd,District,Region,Postal,Place_addr,PlaceName&maxLocations=1&SingleLine={urllib.parse.quote(text)}"
         if magic_key:
             params += f"&magicKey={urllib.parse.quote(magic_key)}"
         url = f"https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?{params}"
@@ -459,14 +316,15 @@ def _arcgis_resolve_sync(text: str, magic_key: str = ""):
         if lat is None or lng is None:
             return None
         lat_f, lng_f = round(float(lat), 5), round(float(lng), 5)
-        raw_city = _clean_admin_name(attrs.get("City") or text.split(",")[0])
-        canonical_city = _canonical_aggregator_city(raw_city, lat_f, lng_f)
+        city = _clean_admin_name(attrs.get("City") or text.split(",")[0])
+        nbrhd = _clean_admin_name(attrs.get("Nbrhd") or attrs.get("District") or "")
         place_name = (attrs.get("PlaceName") or text.split(",")[0]).strip()
+        label = f"{place_name}, {nbrhd}" if nbrhd and nbrhd.lower() not in place_name.lower() and nbrhd.lower() != city.lower() else place_name
         place_addr = (attrs.get("Place_addr") or best.get("address") or text).strip()
         return {
-            "label": place_name,
+            "label": label,
             "sublabel": place_addr,
-            "city": canonical_city,
+            "city": city or place_name,
             "lat": lat_f,
             "lng": lng_f,
         }
@@ -503,7 +361,7 @@ def _zomato_location_search_sync(query: str):
             out.append({
                 "label": title.split(",")[0].strip(),
                 "sublabel": title if "," in title else (city or "India"),
-                "city": _canonical_aggregator_city(city or title.split(",")[0].strip(), lat_f, lng_f),
+                "city": city or title.split(",")[0].strip(),
                 "place_id": "",
                 "magic_key": "",
                 "lat": lat_f,
@@ -519,21 +377,16 @@ def _geocode_any_indian_place_sync(query: str):
     q = (query or "").strip()
     if not q:
         return None
-    ql = q.lower()
-
-    for hub in SERVICEABLE_HUBS:
-        if ql == hub["label"].lower() or ql == hub["city"].lower() or ql == hub["pin"]:
-            return {"lat": hub["lat"], "lng": hub["lng"], "city": hub["city"]}
 
     g_places = _google_places_autocomplete_sync(q)
     if g_places and g_places[0].get("place_id"):
         resolved = _google_place_details_sync(g_places[0]["place_id"])
         if resolved:
-            return {"lat": resolved["lat"], "lng": resolved["lng"], "city": resolved["city"]}
+            return {"lat": resolved["lat"], "lng": resolved["lng"], "city": resolved["city"], "area": resolved["label"]}
 
     arc = _arcgis_resolve_sync(q)
     if arc:
-        return {"lat": arc["lat"], "lng": arc["lng"], "city": arc["city"]}
+        return {"lat": arc["lat"], "lng": arc["lng"], "city": arc["city"], "area": arc["label"]}
 
     try:
         encoded = urllib.parse.quote(q)
@@ -542,8 +395,9 @@ def _geocode_any_indian_place_sync(query: str):
         if data:
             addr = data[0].get("address", {})
             lat_f, lng_f = round(float(data[0]["lat"]), 5), round(float(data[0]["lon"]), 5)
-            raw_city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or addr.get("county") or q)
-            return {"lat": lat_f, "lng": lng_f, "city": _canonical_aggregator_city(raw_city, lat_f, lng_f)}
+            city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or addr.get("county") or q)
+            suburb = _clean_admin_name(addr.get("suburb") or addr.get("neighbourhood") or "")
+            return {"lat": lat_f, "lng": lng_f, "city": city, "area": suburb or q}
     except Exception as e:
         print("Geocode Nominatim error:", e)
 
@@ -553,7 +407,7 @@ def _geocode_any_indian_place_sync(query: str):
 def _search_indian_locations_sync(query: str):
     q = query.strip()
     if len(q) < 2:
-        return SERVICEABLE_HUBS[:6]
+        return QUICK_HUBS[:6]
 
     results = []
     seen = set()
@@ -569,17 +423,13 @@ def _search_indian_locations_sync(query: str):
         f_zm = pool.submit(_zomato_location_search_sync, q)
         f_arc = pool.submit(_arcgis_india_suggest_sync, q)
 
-        g_items = f_google.result()
-        zm_items = f_zm.result()
-        arc_items = f_arc.result()
-
-        for it in g_items:
+        for it in f_google.result():
             add_item(it)
         if len(results) < 5:
-            for it in zm_items:
+            for it in f_zm.result():
                 add_item(it)
         if len(results) < 3:
-            for it in arc_items:
+            for it in f_arc.result():
                 add_item(it)
 
     return results[:8]
@@ -593,13 +443,12 @@ def _reverse_geocode_sync(lat: float, lng: float):
         area = _clean_admin_name(
             addr.get("suburb") or addr.get("neighbourhood") or addr.get("village") or addr.get("town") or addr.get("city") or "Current Area"
         )
-        raw_city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or area)
-        canonical_city = _canonical_aggregator_city(raw_city, lat, lng)
+        city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or area)
         state = _clean_admin_name(addr.get("state") or "")
         return {
             "label": area,
-            "sublabel": ", ".join([p for p in [canonical_city, state] if p and p.lower() != area.lower()]) or "India",
-            "city": canonical_city,
+            "sublabel": ", ".join([p for p in [city, state] if p and p.lower() != area.lower()]) or "India",
+            "city": city,
             "lat": round(lat, 5),
             "lng": round(lng, 5),
         }
@@ -607,12 +456,11 @@ def _reverse_geocode_sync(lat: float, lng: float):
         return {"label": "Current Location", "sublabel": "GPS Locked", "city": "", "lat": lat, "lng": lng}
 
 
-def get_direct_options(dish: str, brand: str, location: str):
+def get_direct_options(dish: str, brand: str):
     options = []
     seen_urls = set()
     b_norm = _norm(brand)
     d_low = (dish or "").lower().strip()
-    is_metro = (location or "").lower().strip() in METRO_QUICK_CITIES
 
     def add_opt(name, note, url):
         if url and url not in seen_urls:
@@ -620,7 +468,7 @@ def get_direct_options(dish: str, brand: str, location: str):
             options.append({"name": name, "note": note, "url": url})
 
     if b_norm:
-        for b in POPULAR_BRANDS:
+        for b in DIRECT_BRANDS:
             if not b.get("direct_url"):
                 continue
             name_norm = _norm(b["name"])
@@ -631,18 +479,15 @@ def get_direct_options(dish: str, brand: str, location: str):
 
     if "pizza" in d_low:
         add_opt("Domino's Pizza Official", "Direct store delivery & official menu prices", "https://www.dominos.co.in/")
-        if is_metro:
-            add_opt("EatClub (MOJO Pizza)", "Flat member discounts", "https://eatclub.in/")
+        add_opt("EatClub (MOJO Pizza)", "Flat member discounts", "https://eatclub.in/")
     elif "burger" in d_low or "tikki" in d_low or "whopper" in d_low:
-        if is_metro:
-            add_opt("McDelivery Official", "Direct McDonald's menu", "https://www.mcdelivery.co.in/")
-            add_opt("Burger King Official", "Direct BK deals", "https://www.burgerking.in/")
-    elif "biryani" in d_low or "thali" in d_low or "paratha" in d_low or "meal" in d_low:
-        if is_metro:
-            add_opt("EatClub (BOX8)", "Direct cloud kitchen deals", "https://eatclub.in/")
-            add_opt("Behrouz Biryani Official", "Direct brand offers", "https://www.behrouzbiryani.com/")
+        add_opt("McDelivery Official", "Direct McDonald's menu", "https://www.mcdelivery.co.in/")
+        add_opt("Burger King Official", "Direct BK deals", "https://www.burgerking.in/")
+    elif "biryani" in d_low or "thali" in d_low or "paratha" in d_low:
+        add_opt("EatClub (BOX8)", "Direct cloud kitchen deals", "https://eatclub.in/")
+        add_opt("Behrouz Biryani Official", "Direct brand offers", "https://www.behrouzbiryani.com/")
 
-    if is_metro and any(w in d_low for w in ["burger", "coffee", "sandwich", "puff", "fries", "samosa", "momo", "shake", "cake", "pizza"]):
+    if any(w in d_low for w in ["burger", "coffee", "sandwich", "puff", "fries", "samosa", "momo", "shake", "cake", "pizza"]):
         add_opt("Zepto Cafe", "10-min delivery check", f"https://www.zeptonow.com/search?query={urllib.parse.quote(dish)}")
 
     return options[:3]
@@ -704,10 +549,7 @@ async def suggest_dish(
 ):
     ql = q.strip().lower()
     if not ql:
-        return {"suggestions": POPULAR_DISHES[:7]}
-
-    starts = [d for d in POPULAR_DISHES if d["name"].lower().startswith(ql)]
-    contains = [d for d in POPULAR_DISHES if ql in d["name"].lower() or ql in d["tag"].lower()]
+        return {"suggestions": STARTER_DISHES[:7]}
 
     live = []
     if len(ql) >= 2:
@@ -715,8 +557,9 @@ async def suggest_dish(
             _swiggy_live_suggest_sync, q.strip(), "dish", lat or 19.0760, lng or 72.8777
         )
 
+    local = [d for d in STARTER_DISHES if ql in d["name"].lower() or ql in d["tag"].lower()]
     merged, seen = [], set()
-    for d in starts + live + contains:
+    for d in live + local:
         key = d["name"].lower()
         if key not in seen:
             seen.add(key)
@@ -732,15 +575,7 @@ async def suggest_brand(
 ):
     ql = _norm(q)
     if not ql:
-        return {"suggestions": [{"name": b["name"], "tag": b["tag"]} for b in POPULAR_BRANDS[:7]]}
-
-    local_matches = []
-    for b in POPULAR_BRANDS:
-        n_norm = _norm(b["name"])
-        t_norm = _norm(b["tag"])
-        aliases = [_norm(a) for a in b.get("aliases", [])]
-        if ql in n_norm or ql in t_norm or any(ql in a for a in aliases):
-            local_matches.append({"name": b["name"], "tag": b["tag"]})
+        return {"suggestions": [{"name": b["name"], "tag": b["tag"]} for b in DIRECT_BRANDS[:7]]}
 
     live = []
     if len(q.strip()) >= 2:
@@ -748,8 +583,16 @@ async def suggest_brand(
             _swiggy_live_suggest_sync, q.strip(), "brand", lat or 19.0760, lng or 72.8777
         )
 
+    local = []
+    for b in DIRECT_BRANDS:
+        n_norm = _norm(b["name"])
+        t_norm = _norm(b["tag"])
+        aliases = [_norm(a) for a in b.get("aliases", [])]
+        if ql in n_norm or ql in t_norm or any(ql in a for a in aliases):
+            local.append({"name": b["name"], "tag": b["tag"]})
+
     merged, seen = [], set()
-    for b in local_matches + live:
+    for b in live + local:
         key = b["name"].lower()
         if key not in seen:
             seen.add(key)
@@ -761,7 +604,7 @@ async def suggest_brand(
 async def compare_prices(request: SearchRequest):
     dish = request.dish.strip()
     brand = request.brand.strip()
-    location = _canonical_aggregator_city(request.location.strip(), request.lat, request.lng)
+    location = _clean_admin_name(request.location.strip())
     area = _clean_admin_name(request.area.strip()) or location
 
     if not dish or not location:
@@ -775,9 +618,10 @@ async def compare_prices(request: SearchRequest):
             use_lng = geo["lng"]
             if geo.get("city"):
                 location = geo["city"]
+            if geo.get("area") and geo["area"].lower() not in area.lower():
+                area = geo["area"]
 
-    location = _canonical_aggregator_city(location, use_lat, use_lng)
-    direct_options = get_direct_options(dish, brand, location)
+    direct_options = get_direct_options(dish, brand)
 
     if use_lat is None or use_lng is None:
         return {
