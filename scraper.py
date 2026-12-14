@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 from curl_cffi import requests as curl_requests
 
-from matcher import brands_are_same, canonical_brand_key, AMBIGUOUS_BRAND_WORDS
+from matcher import brands_are_same, canonical_brand_key, strip_locality_tag, AMBIGUOUS_BRAND_WORDS
 
 ZOMATO_CITY_IDS = {
     "ncr": 1, "delhi": 1, "kolkata": 2, "mumbai": 3, "bangalore": 4,
@@ -197,7 +197,6 @@ def is_unwanted_dish(dish_name: str, user_query: str) -> bool:
 
 
 def is_valid_dish_match(dish_name: str, user_query: str) -> bool:
-    """Strict category & core-word guard: stops 'Quesadilla - Veg' or 'Veg Manchurian' from matching 'Crispy Veg Burger'."""
     if not dish_name or is_unwanted_dish(dish_name, user_query):
         return False
 
@@ -206,7 +205,6 @@ def is_valid_dish_match(dish_name: str, user_query: str) -> bool:
     if not q_tokens:
         return True
 
-    # 1. If query specifies a known food category (burger, pizza, biryani, etc.), dish MUST match that category or its synonym
     q_stems = _tokenize_stems(user_query)
     matched_cats = [cat for cat in KNOWN_CATEGORIES if cat in q_stems or _stem(cat) in q_stems]
     for cat in matched_cats:
@@ -214,7 +212,6 @@ def is_valid_dish_match(dish_name: str, user_query: str) -> bool:
         if not any(a in d_stems for a in allowed):
             return False
 
-    # 2. At least one non-modifier core word from the query MUST appear as a whole word/stem
     core_words = [w for w in q_tokens if w not in DISH_MODIFIER_WORDS and _stem(w) not in DISH_MODIFIER_WORDS]
     if core_words:
         for cw in core_words:
@@ -225,19 +222,6 @@ def is_valid_dish_match(dish_name: str, user_query: str) -> bool:
         return False
 
     return any(w in d_stems or _stem(w) in d_stems for w in q_tokens)
-
-
-def dish_relevance_score(dish_name: str, user_query: str) -> int:
-    d_stems = _tokenize_stems(dish_name)
-    q_tokens = [w for w in re.sub(r"[^a-z0-9\s]", " ", (user_query or "").lower()).split() if len(w) > 2 and w not in ("and", "the", "for", "with")]
-    if not q_tokens:
-        return 1
-    score = 0
-    for w in q_tokens:
-        ws = _stem(w)
-        if w in d_stems or ws in d_stems:
-            score += 1 if (w in DISH_MODIFIER_WORDS or ws in DISH_MODIFIER_WORDS) else 3
-    return score
 
 
 def dish_rank_key(dish_name: str, user_query: str, price: float, dist_km: float = 0.0) -> tuple:
@@ -872,7 +856,16 @@ def _extract_zomato_menu_and_meta(text: str):
     return dishes, meta
 
 
-def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: float = None, lng: float = None, live_areas: list = None):
+def _fetch_zomato_sync(
+    dish: str,
+    location: str,
+    brand: str,
+    area: str,
+    lat: float = None,
+    lng: float = None,
+    live_areas: list = None,
+    peer_brands: list = None,
+):
     items = []
     city_slug = _resolve_initial_zomato_city_slug(location, lat, lng)
     if not city_slug:
@@ -901,13 +894,14 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
         if is_api:
             headers["x-requested-with"] = "XMLHttpRequest"
         try:
-            r = session.get(url, headers=headers, timeout=6)
+            r = session.get(url, headers=headers, timeout=5)
             if r.status_code != 200:
                 return ""
             return r.text
         except Exception:
             return ""
 
+    # Step 1: Dynamically resolve Zomato's TRUE city_slug & sublocality from GPS
     city_id = ZOMATO_CITY_IDS.get(city_slug)
     entity_id = city_id
     entity_type = "city"
@@ -942,12 +936,10 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
             except Exception:
                 pass
 
-    discovered_outlets = []
-    seen_urls = set()
-
     top_loc_text = locality_slugs[0].replace("-", " ") if locality_slugs else location
-    search_terms = [f"{brand} {top_loc_text}", brand] if brand else [f"{dish} {top_loc_text}", dish]
-    for sq in [s.strip() for s in search_terms if s.strip()]:
+    is_exclusive = bool(get_exclusive_owner(dish))
+
+    def query_autosuggest(sq: str, target_list: list, seen_set: set):
         params = f"q={urllib.parse.quote(sq)}"
         if lat is not None and lng is not None:
             params += f"&lat={lat}&lon={lng}"
@@ -956,21 +948,58 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
         sug_raw = z_get(f"https://www.zomato.com/webroutes/search/autoSuggest?{params}", is_api=True)
         if sug_raw and sug_raw.strip().startswith("{"):
             try:
-                _collect_zomato_outlets_from_json(json.loads(sug_raw), discovered_outlets, seen_urls, from_local_page=True)
+                _collect_zomato_outlets_from_json(json.loads(sug_raw), target_list, seen_set, from_local_page=True)
             except Exception:
                 pass
 
-    q_param = urllib.parse.quote(brand or dish)
-    gp_paths = [(f"/{city_slug}/{loc_s}-restaurants?q={q_param}", True) for loc_s in locality_slugs[:2]]
-    gp_paths.append((f"/{city_slug}/delivery?q={q_param}", False))
-
-    for gp_path, is_local in gp_paths:
+    def query_getpage(gp_path: str, is_local: bool, target_list: list, seen_set: set):
         gp_raw = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={urllib.parse.quote(gp_path)}", is_api=True)
         if gp_raw and gp_raw.strip().startswith("{"):
             try:
-                _collect_zomato_outlets_from_json(json.loads(gp_raw), discovered_outlets, seen_urls, from_local_page=is_local)
+                _collect_zomato_outlets_from_json(json.loads(gp_raw), target_list, seen_set, from_local_page=is_local)
             except Exception:
                 pass
+
+    brand_outlets = []
+    seen_brand_urls = set()
+    general_outlets = []
+    seen_gen_urls = set()
+
+    # Step 2: Separate discovery for Target Brand AND Other Local Dish Outlets
+    if brand:
+        for sq in [f"{brand} {top_loc_text}".strip(), brand]:
+            query_autosuggest(sq, brand_outlets, seen_brand_urls)
+        q_b = urllib.parse.quote(brand)
+        if locality_slugs:
+            query_getpage(f"/{city_slug}/{locality_slugs[0]}-restaurants?q={q_b}", True, brand_outlets, seen_brand_urls)
+        query_getpage(f"/{city_slug}/delivery?q={q_b}", False, brand_outlets, seen_brand_urls)
+
+    # Always run general dish discovery (unless dish is brand-exclusive like McAloo Tikki)
+    if not is_exclusive:
+        for sq in [f"{dish} {top_loc_text}".strip(), dish]:
+            query_autosuggest(sq, general_outlets, seen_gen_urls)
+        q_d = urllib.parse.quote(dish)
+        for loc_s in locality_slugs[:2]:
+            query_getpage(f"/{city_slug}/{loc_s}-restaurants?q={q_d}", True, general_outlets, seen_gen_urls)
+        query_getpage(f"/{city_slug}/delivery?q={q_d}", False, general_outlets, seen_gen_urls)
+
+        # Cross-platform peer brand probes: check Swiggy's top nearby brands directly on Zomato too!
+        for pb in (peer_brands or [])[:3]:
+            pb_slugs = _brand_slug_variants(pb)
+            if not pb_slugs:
+                continue
+            for loc_s in locality_slugs[:2]:
+                u = f"https://www.zomato.com/{city_slug}/{pb_slugs[0]}-{loc_s}/order"
+                if u not in seen_gen_urls:
+                    seen_gen_urls.add(u)
+                    general_outlets.append({
+                        "url": u,
+                        "name": pb,
+                        "lat": None,
+                        "lng": None,
+                        "from_local": True,
+                        "is_peer": True,
+                    })
 
     def url_locality_rank(url_str: str) -> int:
         slug_body = _extract_zomato_rest_slug(url_str)
@@ -1012,7 +1041,7 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
             "dist_km": dist_km,
         }
 
-    # Step 4: Branded queries
+    # Step 3: Target Brand Lookup (Strict Brand Match + Nearest Outlet)
     if brand:
         b_variants = _brand_slug_variants(brand)
         candidate_objs = []
@@ -1032,7 +1061,7 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
                             seen_c.add(u)
                             candidate_objs.append({"url": u, "name": "", "lat": None, "lng": None})
 
-        for o in discovered_outlets:
+        for o in brand_outlets:
             slug_part = _extract_zomato_rest_slug(o["url"])
             url_brand_ok = any(slug_part.startswith(bv + "-") or slug_part == bv for bv in b_variants)
             name_brand_ok = bool(o.get("name") and brands_are_same(o["name"], brand))
@@ -1103,27 +1132,43 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
             valid_picks.sort(key=lambda p: p["rank"])
             items.append(valid_picks[0]["item"])
 
-    # Step 5: General nearby Zomato restaurants (strict category match + <= 15 km)
-    if not get_exclusive_owner(dish) and discovered_outlets:
-        discovered_outlets.sort(key=outlet_proximity_score)
+    # Step 4: Other Local Zomato Restaurants & Cross-Platform Peer Brands (strict category match + <= 15 km)
+    if not is_exclusive and general_outlets:
+        peer_list = [o for o in general_outlets if o.get("is_peer")]
+        organic_list = [o for o in general_outlets if not o.get("is_peer")]
+        organic_list.sort(key=outlet_proximity_score)
+
         to_check = []
         seen_rest = {canonical_brand_key(it["restaurant"]) for it in items}
-        for out_obj in discovered_outlets:
-            if not out_obj.get("from_local") and url_locality_rank(out_obj["url"]) == 50 and out_obj.get("lat") is None:
-                continue
-            store_url = out_obj["url"]
-            slug_part = _extract_zomato_rest_slug(store_url)
-            rest_title = out_obj["name"] or clean_name(re.sub(r"-\d+$", "", slug_part).replace("-", " ").title())
-            if canonical_brand_key(rest_title) in seen_rest:
-                continue
-            seen_rest.add(canonical_brand_key(rest_title))
-            to_check.append((store_url, rest_title))
-            if len(to_check) >= 5:
-                break
+        if brand:
+            seen_rest.add(canonical_brand_key(brand))
+
+        def enqueue_outlets(pool_objs, cap):
+            added = 0
+            for out_obj in pool_objs:
+                if not out_obj.get("from_local") and url_locality_rank(out_obj["url"]) == 50 and out_obj.get("lat") is None:
+                    continue
+                store_url = out_obj["url"]
+                slug_part = _extract_zomato_rest_slug(store_url)
+                rest_title = out_obj["name"] or clean_name(re.sub(r"-\d+$", "", slug_part).replace("-", " ").title())
+                r_key = canonical_brand_key(rest_title)
+                if not r_key or r_key in seen_rest:
+                    continue
+                if brand and brands_are_same(rest_title, brand):
+                    continue
+                seen_rest.add(r_key)
+                to_check.append((store_url, rest_title))
+                added += 1
+                if added >= cap:
+                    break
+
+        # Mix: up to 4 real Zomato-discovered local restaurants + up to 3 Swiggy peer brand checks
+        enqueue_outlets(organic_list, 4)
+        enqueue_outlets(peer_list, 3)
 
         if to_check:
-            with ThreadPoolExecutor(max_workers=5) as pool:
-                fetched_gen = list(pool.map(lambda pair: (pair[1], fetch_outlet_menu(pair[0])), to_check))
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                fetched_gen = list(pool.map(lambda pair: (pair[1], fetch_outlet_menu(pair[0])), to_check[:7]))
             for rest_title, res in fetched_gen:
                 dishes_found = res["dishes"]
                 meta = res["meta"]
@@ -1139,6 +1184,8 @@ def _fetch_zomato_sync(dish: str, location: str, brand: str, area: str, lat: flo
                     matches.sort(key=lambda x: dish_rank_key(x["name"], dish, x["price"]))
                     best = matches[0]
                     final_title = meta.get("name") or rest_title
+                    if brand and brands_are_same(final_title, brand):
+                        continue
                     loc_label = meta.get("locality") or ""
                     if loc_label and loc_label.lower() not in final_title.lower():
                         final_title = f"{final_title} ({loc_label})"
@@ -1167,8 +1214,24 @@ async def fetch_all_prices(dish: str, location: str, brand: str = "", lat=None, 
         _fetch_swiggy_sync, dish, location, brand, lat, lng, area or location
     )
 
+    # Extract top nearby Swiggy brands so Zomato can also match the exact same local brands
+    peer_brands = []
+    seen_pb = set()
+    for it in (swiggy_res or []):
+        base_r = strip_locality_tag(it.get("restaurant", ""))
+        if not base_r:
+            continue
+        if brand and brands_are_same(base_r, brand):
+            continue
+        ck = canonical_brand_key(base_r)
+        if ck and ck not in seen_pb:
+            seen_pb.add(ck)
+            peer_brands.append(base_r)
+        if len(peer_brands) >= 4:
+            break
+
     zomato_res = await asyncio.to_thread(
-        _fetch_zomato_sync, dish, location, brand, area or location, lat, lng, live_areas
+        _fetch_zomato_sync, dish, location, brand, area or location, lat, lng, live_areas, peer_brands
     )
 
     combined = (swiggy_res or []) + (zomato_res or [])
