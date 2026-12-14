@@ -48,11 +48,16 @@ POPULAR_DISHES = [
     {"name": "McAloo Tikki Burger", "tag": "Burger"},
     {"name": "Mexican McAloo Tikki Burger", "tag": "Burger"},
     {"name": "Veg Whopper", "tag": "Burger"},
+    {"name": "Chicken Whopper", "tag": "Burger"},
     {"name": "McVeggie Burger", "tag": "Burger"},
+    {"name": "McSpicy Paneer Burger", "tag": "Burger"},
+    {"name": "McSpicy Chicken Burger", "tag": "Burger"},
     {"name": "Paneer Burger", "tag": "Burger"},
     {"name": "Chicken Burger", "tag": "Burger"},
     {"name": "Crispy Chicken Burger", "tag": "Burger"},
+    {"name": "Zinger Burger", "tag": "Burger"},
     {"name": "Margherita Pizza", "tag": "Pizza"},
+    {"name": "Double Cheese Margherita Pizza", "tag": "Pizza"},
     {"name": "Pizza Mania", "tag": "Pizza"},
     {"name": "Farmhouse Pizza", "tag": "Pizza"},
     {"name": "Peppy Paneer Pizza", "tag": "Pizza"},
@@ -60,31 +65,69 @@ POPULAR_DISHES = [
     {"name": "Corn and Cheese Pizza", "tag": "Pizza"},
     {"name": "Tandoori Paneer Pizza", "tag": "Pizza"},
     {"name": "Chicken Dominator Pizza", "tag": "Pizza"},
+    {"name": "Pepperoni Pizza", "tag": "Pizza"},
     {"name": "Garlic Bread", "tag": "Sides"},
+    {"name": "Stuffed Garlic Bread", "tag": "Sides"},
     {"name": "Paneer Biryani", "tag": "Biryani"},
     {"name": "Chicken Dum Biryani", "tag": "Biryani"},
     {"name": "Veg Dum Biryani", "tag": "Biryani"},
     {"name": "Hyderabadi Biryani", "tag": "Biryani"},
+    {"name": "Mutton Biryani", "tag": "Biryani"},
+    {"name": "Egg Biryani", "tag": "Biryani"},
     {"name": "Masala Dosa", "tag": "South Indian"},
+    {"name": "Mysore Masala Dosa", "tag": "South Indian"},
     {"name": "Idli Sambar", "tag": "South Indian"},
+    {"name": "Medu Vada", "tag": "South Indian"},
+    {"name": "Uttapam", "tag": "South Indian"},
     {"name": "Pav Bhaji", "tag": "Street Food"},
     {"name": "Vada Pav", "tag": "Street Food"},
+    {"name": "Misal Pav", "tag": "Street Food"},
+    {"name": "Samosa", "tag": "Street Food"},
+    {"name": "Khaman Dhokla", "tag": "Snacks"},
+    {"name": "Pani Puri", "tag": "Street Food"},
+    {"name": "Dabeli", "tag": "Street Food"},
     {"name": "Chole Bhature", "tag": "North Indian"},
+    {"name": "Rajma Chawal", "tag": "North Indian"},
     {"name": "Paneer Butter Masala", "tag": "North Indian"},
+    {"name": "Kadhai Paneer", "tag": "North Indian"},
+    {"name": "Shahi Paneer", "tag": "North Indian"},
+    {"name": "Dal Makhani", "tag": "North Indian"},
     {"name": "Butter Chicken", "tag": "North Indian"},
+    {"name": "Chicken Tikka Masala", "tag": "North Indian"},
+    {"name": "Butter Naan", "tag": "Breads"},
     {"name": "Veg Thali", "tag": "Thali"},
+    {"name": "Deluxe Thali", "tag": "Thali"},
     {"name": "Aloo Paratha", "tag": "Paratha"},
+    {"name": "Paneer Paratha", "tag": "Paratha"},
     {"name": "Veg Hakka Noodles", "tag": "Chinese"},
+    {"name": "Schezwan Noodles", "tag": "Chinese"},
+    {"name": "Veg Fried Rice", "tag": "Chinese"},
+    {"name": "Chicken Fried Rice", "tag": "Chinese"},
     {"name": "Veg Manchurian", "tag": "Chinese"},
+    {"name": "Paneer Chilli", "tag": "Chinese"},
+    {"name": "Chicken Lollipop", "tag": "Chinese"},
     {"name": "Veg Momos", "tag": "Momos"},
+    {"name": "Paneer Momos", "tag": "Momos"},
     {"name": "Chicken Momos", "tag": "Momos"},
     {"name": "Paneer Tikka Roll", "tag": "Rolls"},
+    {"name": "Chicken Kathi Roll", "tag": "Rolls"},
     {"name": "Chicken Shawarma", "tag": "Rolls"},
+    {"name": "Falafel Wrap", "tag": "Rolls"},
     {"name": "Grilled Cheese Sandwich", "tag": "Sandwich"},
+    {"name": "Club Sandwich", "tag": "Sandwich"},
+    {"name": "Paneer Tikka Sub", "tag": "Sub"},
     {"name": "White Sauce Pasta", "tag": "Pasta"},
+    {"name": "Red Sauce Pasta", "tag": "Pasta"},
     {"name": "Peri Peri Fries", "tag": "Sides"},
+    {"name": "French Fries", "tag": "Sides"},
     {"name": "Cold Coffee", "tag": "Beverages"},
+    {"name": "Iced Latte", "tag": "Beverages"},
+    {"name": "Masala Chai", "tag": "Beverages"},
     {"name": "Choco Lava Cake", "tag": "Desserts"},
+    {"name": "Chocolate Truffle Cake", "tag": "Desserts"},
+    {"name": "Gulab Jamun", "tag": "Desserts"},
+    {"name": "Belgian Chocolate Waffle", "tag": "Desserts"},
+    {"name": "Brownie", "tag": "Desserts"},
 ]
 
 POPULAR_BRANDS = [
@@ -101,28 +144,66 @@ POPULAR_BRANDS = [
     {"name": "Wendy's Burgers", "tag": "Burgers", "aliases": ["wendys"], "direct_url": ""},
     {"name": "Good Flippin' Burgers", "tag": "Burgers", "aliases": ["goodflippin"], "direct_url": ""},
     {"name": "Burger Singh", "tag": "Burgers", "aliases": ["burgersingh"], "direct_url": ""},
+    {"name": "Jumboking Burgers", "tag": "Burgers", "aliases": ["jumboking", "jk"], "direct_url": ""},
+    {"name": "Popeyes", "tag": "Burgers & Chicken", "aliases": ["popeyes"], "direct_url": ""},
+    {"name": "Taco Bell", "tag": "Mexican", "aliases": ["tacobell"], "direct_url": ""},
     {"name": "Behrouz Biryani", "tag": "Biryani", "aliases": ["behrouz"], "direct_url": "https://www.behrouzbiryani.com/"},
     {"name": "Biryani By Kilo", "tag": "Biryani", "aliases": ["bbk", "biryanibykilo"], "direct_url": "https://biryanibykilo.com/"},
+    {"name": "Biryani Blues", "tag": "Biryani", "aliases": ["biryaniblues"], "direct_url": ""},
     {"name": "Faasos", "tag": "Wraps & Rolls", "aliases": ["faasos"], "direct_url": ""},
     {"name": "Wow! Momo", "tag": "Momos", "aliases": ["wowmomo"], "direct_url": ""},
     {"name": "Chinese Wok", "tag": "Chinese", "aliases": ["chinesewok"], "direct_url": ""},
     {"name": "Theobroma", "tag": "Bakery & Desserts", "aliases": ["theobroma"], "direct_url": "https://theobroma.in/"},
     {"name": "Starbucks Coffee", "tag": "Cafe", "aliases": ["starbucks"], "direct_url": ""},
+    {"name": "Chaayos", "tag": "Chai & Snacks", "aliases": ["chaayos"], "direct_url": ""},
+    {"name": "Chai Point", "tag": "Chai & Snacks", "aliases": ["chaipoint"], "direct_url": ""},
+    {"name": "Haldiram's", "tag": "North Indian & Sweets", "aliases": ["haldiram", "haldirams"], "direct_url": ""},
+    {"name": "Bikanervala", "tag": "North Indian & Sweets", "aliases": ["bikanervala"], "direct_url": ""},
+    {"name": "Natural Ice Cream", "tag": "Ice Cream", "aliases": ["naturals"], "direct_url": ""},
+    {"name": "Baskin Robbins", "tag": "Ice Cream", "aliases": ["baskinrobbins", "br"], "direct_url": ""},
+    {"name": "The Belgian Waffle Co.", "tag": "Waffles & Desserts", "aliases": ["belgianwaffle", "waffle"], "direct_url": ""},
+    {"name": "Sweet Truth", "tag": "Desserts", "aliases": ["sweettruth"], "direct_url": ""},
+    {"name": "LunchBox", "tag": "Meals & Thalis", "aliases": ["lunchbox"], "direct_url": ""},
+    {"name": "The Good Bowl", "tag": "Rice Bowls", "aliases": ["goodbowl"], "direct_url": ""},
+    {"name": "California Burrito", "tag": "Mexican", "aliases": ["californiaburrito"], "direct_url": ""},
+    {"name": "Firangi Bake", "tag": "Pasta & Lasagna", "aliases": ["firangibake"], "direct_url": ""},
+    {"name": "Leon's Burgers & Wings", "tag": "Burgers", "aliases": ["leons"], "direct_url": ""},
+    {"name": "Meghana Foods", "tag": "Biryani", "aliases": ["meghana"], "direct_url": ""},
+    {"name": "Paradise Biryani", "tag": "Biryani", "aliases": ["paradise"], "direct_url": ""},
 ]
 
 SERVICEABLE_HUBS = [
-    {"label": "CSMT (Fort)", "sublabel": "Mumbai, Maharashtra · 400001", "city": "Mumbai", "pin": "400001", "kw": "csmt fort churchgate marine lines", "lat": 18.9398, "lng": 72.8355},
-    {"label": "Girgaon Chowpatty", "sublabel": "Mumbai, Maharashtra · 400004", "city": "Mumbai", "pin": "400004", "kw": "girgaon girgaum chowpatty charni road opera house", "lat": 18.9543, "lng": 72.8127},
+    {"label": "CSMT (Fort)", "sublabel": "Mumbai, Maharashtra · 400001", "city": "Mumbai", "pin": "400001", "kw": "csmt fort churchgate kala ghoda", "lat": 18.9398, "lng": 72.8355},
     {"label": "Bandra West", "sublabel": "Mumbai, Maharashtra · 400050", "city": "Mumbai", "pin": "400050", "kw": "bandra khar santacruz", "lat": 19.0596, "lng": 72.8295},
-    {"label": "Juhu", "sublabel": "Mumbai, Maharashtra · 400049", "city": "Mumbai", "pin": "400049", "kw": "juhu vile parle beach tara road", "lat": 19.1075, "lng": 72.8263},
-    {"label": "Andheri West", "sublabel": "Mumbai, Maharashtra · 400053", "city": "Mumbai", "pin": "400053", "kw": "andheri lokhandwala versova", "lat": 19.1364, "lng": 72.8296},
+    {"label": "Connaught Place", "sublabel": "New Delhi, Delhi · 110001", "city": "Delhi", "pin": "110001", "kw": "cp connaught place delhi", "lat": 28.6315, "lng": 77.2167},
+    {"label": "Koramangala", "sublabel": "Bengaluru, Karnataka · 560034", "city": "Bengaluru", "pin": "560034", "kw": "koramangala bangalore bengaluru", "lat": 12.9352, "lng": 77.6245},
+    {"label": "Vesu", "sublabel": "Surat, Gujarat · 395007", "city": "Surat", "pin": "395007", "kw": "vesu piplod surat", "lat": 21.1418, "lng": 72.7709},
     {"label": "Palghar West", "sublabel": "Palghar, Maharashtra · 401404", "city": "Palghar", "pin": "401404", "kw": "palghar mahim road", "lat": 19.6967, "lng": 72.7699},
 ]
 
 METRO_QUICK_CITIES = {
     "mumbai", "thane", "navi mumbai", "pune", "delhi", "new delhi",
     "gurugram", "gurgaon", "noida", "ghaziabad", "faridabad",
-    "bengaluru", "bangalore", "hyderabad", "chennai", "kolkata", "ahmedabad", "surat"
+    "bengaluru", "bangalore", "hyderabad", "chennai", "kolkata",
+    "ahmedabad", "surat", "jaipur", "chandigarh", "indore", "lucknow", "kochi"
+}
+
+SUBURB_TO_METRO = {
+    "Mumbai": {
+        "andheri", "bandra", "juhu", "vile parle", "santacruz", "khar",
+        "borivali", "kandivali", "malad", "goregaon", "jogeshwari", "dahisar",
+        "dadar", "matunga", "sion", "kurla", "ghatkopar", "powai", "chembur",
+        "mulund", "bhandup", "worli", "parel", "lower parel", "colaba", "fort",
+        "girgaon", "kala ghoda", "churchgate", "marine lines", "byculla",
+    },
+    "Delhi": {"new delhi", "dwarka", "saket", "rohini", "connaught place", "hauz khas", "lajpat nagar"},
+    "Bengaluru": {"bangalore", "koramangala", "indiranagar", "whitefield", "hsr layout", "jayanagar", "marathahalli"},
+    "Pune": {"koregaon park", "hinjewadi", "wakad", "baner", "kothrud", "viman nagar", "hadapsar"},
+    "Hyderabad": {"secunderabad", "gachibowli", "madhapur", "banjara hills", "jubilee hills", "kukatpally"},
+    "Chennai": {"adyar", "anna nagar", "velachery", "tambaram", "mylapore", "t nagar"},
+    "Kolkata": {"salt lake", "new town", "park street", "ballygunge", "howrah"},
+    "Surat": {"vesu", "adajan", "piplod", "athwa", "city light", "varachha", "katargam"},
+    "Ahmedabad": {"navrangpura", "prahlad nagar", "bopal", "sg highway", "satellite"},
 }
 
 
@@ -141,7 +222,7 @@ def _norm(text: str) -> str:
 
 
 def _clean_admin_name(text: str) -> str:
-    t = re.sub(r"\b(City District|Suburban District|District|Taluka|Tehsil|Division)\b", "", text or "", flags=re.I)
+    t = re.sub(r"\b(City District|Suburban District|District|Taluka|Tehsil|Division|Metropolitan)\b", "", text or "", flags=re.I)
     return re.sub(r"\s+", " ", t).strip(" ,")
 
 
@@ -151,15 +232,25 @@ def _canonical_aggregator_city(city: str, lat: Optional[float] = None, lng: Opti
             return "Mumbai"
         if 28.40 <= lat <= 28.88 and 76.84 <= lng <= 77.55:
             return "Delhi"
+        if 12.80 <= lat <= 13.15 and 77.45 <= lng <= 77.78:
+            return "Bengaluru"
+        if 17.25 <= lat <= 17.56 and 78.25 <= lng <= 78.62:
+            return "Hyderabad"
+        if 18.42 <= lat <= 18.66 and 73.72 <= lng <= 73.98:
+            return "Pune"
+        if 12.88 <= lat <= 13.20 and 80.12 <= lng <= 80.32:
+            return "Chennai"
+        if 22.45 <= lat <= 22.68 and 88.25 <= lng <= 88.48:
+            return "Kolkata"
+        if 21.08 <= lat <= 21.28 and 72.70 <= lng <= 72.92:
+            return "Surat"
+        if 22.92 <= lat <= 23.16 and 72.46 <= lng <= 72.70:
+            return "Ahmedabad"
+
     c_low = (city or "").lower().strip()
-    mumbai_suburbs = {
-        "andheri", "bandra", "juhu", "vile parle", "santacruz", "khar",
-        "borivali", "kandivali", "malad", "goregaon", "jogeshwari", "dahisar",
-        "dadar", "matunga", "sion", "kurla", "ghatkopar", "powai", "chembur",
-        "mulund", "bhandup", "worli", "parel", "lower parel", "colaba", "fort", "girgaon"
-    }
-    if any(sub in c_low for sub in mumbai_suburbs):
-        return "Mumbai"
+    for metro, suburbs in SUBURB_TO_METRO.items():
+        if any(re.search(rf"\b{re.escape(sub)}\b", c_low) for sub in suburbs):
+            return metro
     return _clean_admin_name(city)
 
 
@@ -180,6 +271,44 @@ def _http_get_json(url: str, timeout: int = 4, extra_headers: dict = None):
             except Exception:
                 pass
         return json.loads(raw.decode("utf-8", errors="ignore"))
+
+
+# ---------- LIVE SWIGGY AUTOCOMPLETE FOR ANY DISH OR BRAND ----------
+def _swiggy_live_suggest_sync(query: str, kind: str = "dish", lat: float = 19.0760, lng: float = 72.8777):
+    """Fetches real-time dish or restaurant suggestions from Swiggy so every Indian dish/brand is searchable."""
+    try:
+        url = (
+            f"https://www.swiggy.com/dapi/restaurants/search/suggest"
+            f"?lat={lat}&lng={lng}&str={urllib.parse.quote(query)}&trackingId=null&includeIMItem=true"
+        )
+        data = _http_get_json(
+            url,
+            timeout=2.5,
+            extra_headers={
+                "Referer": "https://www.swiggy.com/search",
+                "x-requested-with": "XMLHttpRequest",
+            },
+        )
+        suggestions = (data.get("data") or {}).get("suggestions") or []
+        out = []
+        seen = set()
+        for s in suggestions:
+            text = (s.get("text") or "").strip()
+            stype = (s.get("type") or "").upper()
+            tag = (s.get("tagToDisplay") or s.get("subCategory") or "").strip()
+            if not text or text.lower() in seen:
+                continue
+            if kind == "dish" and stype in ("DISH", "CUISINE"):
+                seen.add(text.lower())
+                out.append({"name": text, "tag": tag or "Dish"})
+            elif kind == "brand" and stype == "RESTAURANT":
+                seen.add(text.lower())
+                out.append({"name": text, "tag": tag or "Restaurant"})
+            if len(out) >= 6:
+                break
+        return out
+    except Exception:
+        return []
 
 
 # ---------- GOOGLE PLACES API (NEW) - EXACT COMPARIFY-STYLE SEARCH ----------
@@ -353,7 +482,7 @@ def _zomato_location_search_sync(query: str):
             impersonate="chrome",
             headers={
                 "Accept": "application/json, text/plain, */*",
-                "Referer": "https://www.zomato.com",
+                "Referer": "https://www.zomato.com/",
                 "x-requested-with": "XMLHttpRequest",
             },
             timeout=4,
@@ -568,35 +697,64 @@ async def reverse_geocode(lat: float, lng: float):
 
 
 @app.get("/api/suggest/dish")
-async def suggest_dish(q: str = Query("", max_length=80)):
+async def suggest_dish(
+    q: str = Query("", max_length=80),
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+):
     ql = q.strip().lower()
     if not ql:
-        return {"suggestions": POPULAR_DISHES[:6]}
+        return {"suggestions": POPULAR_DISHES[:7]}
+
     starts = [d for d in POPULAR_DISHES if d["name"].lower().startswith(ql)]
     contains = [d for d in POPULAR_DISHES if ql in d["name"].lower() or ql in d["tag"].lower()]
+
+    live = []
+    if len(ql) >= 2:
+        live = await asyncio.to_thread(
+            _swiggy_live_suggest_sync, q.strip(), "dish", lat or 19.0760, lng or 72.8777
+        )
+
     merged, seen = [], set()
-    for d in starts + contains:
-        if d["name"] not in seen:
-            seen.add(d["name"])
+    for d in starts + live + contains:
+        key = d["name"].lower()
+        if key not in seen:
+            seen.add(key)
             merged.append(d)
-    return {"suggestions": merged[:7]}
+    return {"suggestions": merged[:8]}
 
 
 @app.get("/api/suggest/brand")
-async def suggest_brand(q: str = Query("", max_length=80)):
+async def suggest_brand(
+    q: str = Query("", max_length=80),
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+):
     ql = _norm(q)
     if not ql:
-        return {"suggestions": [{"name": b["name"], "tag": b["tag"]} for b in POPULAR_BRANDS[:6]]}
-    merged, seen = [], set()
+        return {"suggestions": [{"name": b["name"], "tag": b["tag"]} for b in POPULAR_BRANDS[:7]]}
+
+    local_matches = []
     for b in POPULAR_BRANDS:
         n_norm = _norm(b["name"])
         t_norm = _norm(b["tag"])
         aliases = [_norm(a) for a in b.get("aliases", [])]
         if ql in n_norm or ql in t_norm or any(ql in a for a in aliases):
-            if b["name"] not in seen:
-                seen.add(b["name"])
-                merged.append({"name": b["name"], "tag": b["tag"]})
-    return {"suggestions": merged[:7]}
+            local_matches.append({"name": b["name"], "tag": b["tag"]})
+
+    live = []
+    if len(q.strip()) >= 2:
+        live = await asyncio.to_thread(
+            _swiggy_live_suggest_sync, q.strip(), "brand", lat or 19.0760, lng or 72.8777
+        )
+
+    merged, seen = [], set()
+    for b in local_matches + live:
+        key = b["name"].lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append(b)
+    return {"suggestions": merged[:8]}
 
 
 @app.post("/api/compare")
