@@ -325,7 +325,23 @@
             }
         });
 
-        // ---------- INSTANT GOOGLE-STYLE INDIA POI AUTOCOMPLETE (ARCGIS + SWIGGY + ZOMATO) ----------
+        function fmtMoney(val) {
+            const n = Number(val || 0);
+            return Number.isInteger(n) ? String(n) : n.toFixed(2);
+        }
+
+        function canonBrandKey(name) {
+            return String(name || "")
+                .replace(/\(.*?\)|\[.*?\]/g, " ")
+                .toLowerCase()
+                .replace(/['’`]/g, "")
+                .replace(/[^a-z0-9\s]/g, " ")
+                .replace(/\b(pizza|pizzas|burger|burgers|biryani|restaurant|cafe|kitchen|india|pure|veg|locality)\b/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
+        }
+
+        // ---------- INSTANT ARCGIS FALLBACK ----------
         async function fetchDirectArcGisSuggest(q) {
             if (!q || q.length < 2) return LOCAL_QUICK_HUBS;
             try {
@@ -482,22 +498,21 @@
                     }
                     renderMenu(true);
 
-                    // Fire instant browser ArcGIS POI + Backend Swiggy/Zomato in parallel
-                    const arcPromise = fetchDirectArcGisSuggest(q);
                     const backendPromise = fetch(`${API_BASE}${endpoint}?q=${encodeURIComponent(q)}`)
                         .then(r => r.ok ? r.json() : { suggestions: [] })
                         .then(d => d.suggestions || [])
                         .catch(() => []);
 
-                    const arcItems = await arcPromise;
+                    const backendItems = await backendPromise;
                     if (currentSeq !== reqSeq) return;
-                    if (arcItems.length) {
-                        items = arcItems;
+                    if (backendItems.length) {
+                        items = backendItems;
                         activeIdx = -1;
                         renderMenu(false);
+                        return;
                     }
 
-                    const backendItems = await backendPromise;
+                    const arcItems = await fetchDirectArcGisSuggest(q);
                     if (currentSeq !== reqSeq) return;
                     items = mergeLocationLists(backendItems, arcItems);
                     activeIdx = -1;
@@ -833,13 +848,14 @@
             try { await navigator.clipboard.writeText(text); if (successMsg) showToast(successMsg, duration); } catch {}
         }
 
-        // ---------- CART ----------
+        // ---------- CART (CANONICAL BRAND PAIRING) ----------
         function saveCart() { localStorage.setItem("fc_cart_v2", JSON.stringify(state.cart)); }
 
         function addToCart(item) {
+            const itemBrandKey = canonBrandKey(item.restaurant);
             const existing = state.cart.find(c =>
                 c.dish_name.toLowerCase() === item.dish_name.toLowerCase() &&
-                c.restaurant.toLowerCase() === item.restaurant.toLowerCase()
+                canonBrandKey(c.restaurant) === itemBrandKey
             );
 
             let swiggyPrice = item.app === "Swiggy" ? item.base_price : null;
@@ -850,12 +866,14 @@
             if (state.lastData) {
                 const pool = [...(state.lastData.target_brand_options || []), ...(state.lastData.other_options || [])];
                 for (const p of pool) {
-                    if (p.restaurant.toLowerCase() === item.restaurant.toLowerCase()) {
+                    if (canonBrandKey(p.restaurant) === itemBrandKey) {
                         if (p.app === "Swiggy" && !swiggyPrice) { swiggyPrice = p.base_price; swiggyUrl = p.url; }
                         if (p.app === "Zomato" && !zomatoPrice) { zomatoPrice = p.base_price; zomatoUrl = p.url; }
                     }
                 }
             }
+
+            const cleanBrandLabel = item.restaurant.replace(/\(.*?\)/g, "").trim() || item.restaurant;
 
             if (existing) {
                 existing.qty += state.qty;
@@ -864,11 +882,11 @@
             } else {
                 state.cart.push({
                     dish_name: item.dish_name,
-                    restaurant: item.restaurant,
+                    restaurant: cleanBrandLabel,
                     qty: state.qty,
                     swiggyPrice: swiggyPrice || item.base_price,
                     zomatoPrice: zomatoPrice || item.base_price,
-                    swiggyUrl: swiggyUrl || `https://www.swiggy.com/search?query=${encodeURIComponent(item.restaurant + " " + item.dish_name)}`,
+                    swiggyUrl: swiggyUrl || `https://www.swiggy.com/search?query=${encodeURIComponent(cleanBrandLabel + " " + item.dish_name)}`,
                     zomatoUrl: zomatoUrl || "https://www.zomato.com"
                 });
             }
@@ -943,7 +961,7 @@
                 <div class="cart-item-row">
                     <div class="other-info">
                         <div class="other-dish">${escapeHtml(item.dish_name)}</div>
-                        <div class="other-meta">${escapeHtml(item.restaurant)} &middot; Swiggy ₹${item.swiggyPrice} / Zomato ₹${item.zomatoPrice}</div>
+                        <div class="other-meta">${escapeHtml(item.restaurant)} &middot; Swiggy ₹${fmtMoney(item.swiggyPrice)} / Zomato ₹${fmtMoney(item.zomatoPrice)}</div>
                     </div>
                     <div class="qty-box">
                         <button type="button" data-cart-dec="${idx}">&minus;</button>
@@ -962,27 +980,31 @@
                     <div class="battle-head"><span class="app-label"><span class="dot dot-swiggy"></span>Swiggy Cart</span>${swiggyWins ? '<span class="win-tag">Lowest</span>' : ''}</div>
                     <div class="battle-price">₹${Math.round(bills.swiggy.total)}</div>
                     <div class="receipt">
-                        <div><span>Items (${bills.totalQty})</span><span>₹${bills.swiggy.sub}</span></div>
-                        <div><span>Delivery</span><span>${bills.swiggy.del === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + bills.swiggy.delNote + '</small>' : '₹' + bills.swiggy.del}</span></div>
-                        <div><span>Packaging &amp; Platform</span><span>₹${bills.swiggy.pack + bills.swiggy.platform}</span></div>
-                        <div><span>GST (5%)</span><span>₹${bills.swiggy.gst}</span></div>
-                        ${bills.swiggy.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${bills.swiggy.coupon}</span></div>` : ''}
+                        <div><span>Items (${bills.totalQty})</span><span>₹${fmtMoney(bills.swiggy.sub)}</span></div>
+                        <div><span>Delivery</span><span>${bills.swiggy.del === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + bills.swiggy.delNote + '</small>' : '₹' + fmtMoney(bills.swiggy.del)}</span></div>
+                        <div><span>Packaging &amp; Platform</span><span>₹${fmtMoney(bills.swiggy.pack + bills.swiggy.platform)}</span></div>
+                        <div><span>GST (5%)</span><span>₹${fmtMoney(bills.swiggy.gst)}</span></div>
+                        ${bills.swiggy.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${fmtMoney(bills.swiggy.coupon)}</span></div>` : ''}
                     </div>
                     ${renderCouponChips("Swiggy")}
-                    <a href="${buildSmartHref('Swiggy', state.cart[0]?.swiggyUrl || 'https://www.swiggy.com')}" target="_blank" rel="noopener" class="${swiggyWins ? 'cta-btn' : 'secondary-btn'}">Order on Swiggy</a>
+                    <a href="${buildSmartHref('Swiggy', state.cart[0]?.swiggyUrl || 'https://www.swiggy.com')}" target="_blank" rel="noopener"
+                       data-order-app="Swiggy" data-order-dish="${escapeHtml(state.cart[0]?.dish_name || '')}"
+                       class="${swiggyWins ? 'cta-btn' : 'secondary-btn'} order-link">Order on Swiggy</a>
                 </div>
                 <div class="battle-card ${!swiggyWins ? 'winner-battle' : ''}">
                     <div class="battle-head"><span class="app-label"><span class="dot dot-zomato"></span>Zomato Cart</span>${!swiggyWins ? '<span class="win-tag">Lowest</span>' : ''}</div>
                     <div class="battle-price">₹${Math.round(bills.zomato.total)}</div>
                     <div class="receipt">
-                        <div><span>Items (${bills.totalQty})</span><span>₹${bills.zomato.sub}</span></div>
-                        <div><span>Delivery</span><span>${bills.zomato.del === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + bills.zomato.delNote + '</small>' : '₹' + bills.zomato.del}</span></div>
-                        <div><span>Packaging &amp; Platform</span><span>₹${bills.zomato.pack + bills.zomato.platform}</span></div>
-                        <div><span>GST (5%)</span><span>₹${bills.zomato.gst}</span></div>
-                        ${bills.zomato.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${bills.zomato.coupon}</span></div>` : ''}
+                        <div><span>Items (${bills.totalQty})</span><span>₹${fmtMoney(bills.zomato.sub)}</span></div>
+                        <div><span>Delivery</span><span>${bills.zomato.del === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + bills.zomato.delNote + '</small>' : '₹' + fmtMoney(bills.zomato.del)}</span></div>
+                        <div><span>Packaging &amp; Platform</span><span>₹${fmtMoney(bills.zomato.pack + bills.zomato.platform)}</span></div>
+                        <div><span>GST (5%)</span><span>₹${fmtMoney(bills.zomato.gst)}</span></div>
+                        ${bills.zomato.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${fmtMoney(bills.zomato.coupon)}</span></div>` : ''}
                     </div>
                     ${renderCouponChips("Zomato")}
-                    <a href="${buildSmartHref('Zomato', state.cart[0]?.zomatoUrl || 'https://www.zomato.com')}" target="_blank" rel="noopener" class="${!swiggyWins ? 'cta-btn' : 'secondary-btn'}">Order on Zomato</a>
+                    <a href="${buildSmartHref('Zomato', state.cart[0]?.zomatoUrl || 'https://www.zomato.com')}" target="_blank" rel="noopener"
+                       data-order-app="Zomato" data-order-dish="${escapeHtml(state.cart[0]?.dish_name || '')}"
+                       class="${!swiggyWins ? 'cta-btn' : 'secondary-btn'} order-link">Order on Zomato</a>
                 </div>
             `;
         }
@@ -1168,7 +1190,9 @@
                             <div class="battle-card muted-card">
                                 <span class="app-label"><span class="dot ${dotClass}"></span>${appName}</span>
                                 <p class="missing-text">Exact menu price not auto-listed for this outlet.</p>
-                                <a href="${buildSmartHref(appName, fallbackWeb)}" target="_blank" rel="noopener" class="mini-btn">Check on ${appName}</a>
+                                <a href="${buildSmartHref(appName, fallbackWeb)}" target="_blank" rel="noopener"
+                                   data-order-app="${appName}" data-order-dish="${escapeHtml(data.dish)}"
+                                   class="mini-btn order-link">Check on ${appName}</a>
                             </div>
                         `;
                     }
@@ -1180,11 +1204,11 @@
                             <div class="battle-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(item.dish_name)}</div>
                             <div class="other-meta" style="margin-bottom:8px;">${escapeHtml(item.restaurant)}</div>
                             <div class="receipt">
-                                <div><span>Item (${state.qty}x)</span><span>₹${item.item_subtotal}</span></div>
-                                <div><span>Delivery</span><span>${item.active_delivery === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + item.del_note + '</small>' : '₹' + item.active_delivery}</span></div>
-                                <div><span>Packaging &amp; Platform</span><span>₹${item.active_pack + item.platform_fee}</span></div>
-                                <div><span>GST (5%)</span><span>₹${item.active_gst}</span></div>
-                                ${item.coupon_discount > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${item.coupon_discount}</span></div>` : ''}
+                                <div><span>Item (${state.qty}x)</span><span>₹${fmtMoney(item.item_subtotal)}</span></div>
+                                <div><span>Delivery</span><span>${item.active_delivery === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + item.del_note + '</small>' : '₹' + fmtMoney(item.active_delivery)}</span></div>
+                                <div><span>Packaging &amp; Platform</span><span>₹${fmtMoney(item.active_pack + item.platform_fee)}</span></div>
+                                <div><span>GST (5%)</span><span>₹${fmtMoney(item.active_gst)}</span></div>
+                                ${item.coupon_discount > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${fmtMoney(item.coupon_discount)}</span></div>` : ''}
                             </div>
                             ${renderCouponChips(item.app)}
                             <div class="card-cta-group card-btn-row">
@@ -1226,11 +1250,11 @@
                         <h2 class="winner-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(best.dish_name)}</h2>
                         <p class="winner-meta">${escapeHtml(best.restaurant)} &middot; <span class="dot ${getDotClass(best.app)}"></span>${best.app}</p>
                         <div class="receipt winner-receipt">
-                            <div><span>Item (${state.qty}x)</span><span>₹${best.item_subtotal}</span></div>
-                            <div><span>Delivery</span><span>${best.active_delivery === 0 ? '<strong class="green-txt">FREE</strong>' : '₹' + best.active_delivery}</span></div>
-                            <div><span>Packaging &amp; Platform</span><span>₹${best.active_pack + best.platform_fee}</span></div>
-                            <div><span>GST (5%)</span><span>₹${best.active_gst}</span></div>
-                            ${best.coupon_discount > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${best.coupon_discount}</span></div>` : ''}
+                            <div><span>Item (${state.qty}x)</span><span>₹${fmtMoney(best.item_subtotal)}</span></div>
+                            <div><span>Delivery</span><span>${best.active_delivery === 0 ? '<strong class="green-txt">FREE</strong>' : '₹' + fmtMoney(best.active_delivery)}</span></div>
+                            <div><span>Packaging &amp; Platform</span><span>₹${fmtMoney(best.active_pack + best.platform_fee)}</span></div>
+                            <div><span>GST (5%)</span><span>₹${fmtMoney(best.active_gst)}</span></div>
+                            ${best.coupon_discount > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${fmtMoney(best.coupon_discount)}</span></div>` : ''}
                         </div>
                         ${renderCouponChips(best.app)}
                         <div class="winner-btn-row">
@@ -1299,12 +1323,12 @@
                     <div class="other-row">
                         <div class="other-info">
                             <div class="other-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(item.dish_name)}</div>
-                            <div class="other-meta">${escapeHtml(item.restaurant)} &middot; <span class="dot ${getDotClass(item.app)}"></span>${item.app} &middot; Item ₹${Math.round(item.item_subtotal)}</div>
+                            <div class="other-meta">${escapeHtml(item.restaurant)} &middot; <span class="dot ${getDotClass(item.app)}"></span>${item.app} &middot; Item ₹${fmtMoney(item.item_subtotal)}</div>
                         </div>
                         <div class="other-action">
                             <div class="price-stack">
                                 <span class="other-price">₹${Math.round(item.calc_final)}</span>
-                                <span class="price-sub">${state.sortBy === "base" ? `Item ₹${Math.round(item.item_subtotal)}` : "Est. Total"}</span>
+                                <span class="price-sub">${state.sortBy === "base" ? `Item ₹${fmtMoney(item.item_subtotal)}` : "Est. Total"}</span>
                             </div>
                             <button type="button" class="add-cart-btn" data-cart-idx="${idx}">+ Cart</button>
                             <a href="${buildSmartHref(item.app, item.url)}" target="_blank" rel="noopener"
@@ -1331,9 +1355,14 @@
 
             const link = e.target.closest(".order-link");
             if (!link) return;
-            const cleanDish = link.dataset.orderDish.replace(/\s*\(Menu Est\.\)/i, "").trim();
-            if (link.dataset.orderApp === "Zomato") {
+            const appName = link.dataset.orderApp || "";
+            const cleanDish = (link.dataset.orderDish || "").replace(/\s*\(Menu Est\.\)/i, "").trim();
+            const activeArea = (state.lastData?.area || els.city.value || "").trim();
+
+            if (appName === "Zomato" && cleanDish) {
                 copyText(cleanDish, `Dish copied! Zomato pe Search dabao & Paste karo 📋`, 4500);
+            } else if (appName === "Swiggy" && activeArea) {
+                copyText(activeArea, `Address "${activeArea}" copied! Agar Swiggy pe purana area dikhe toh upar Paste karo 📍`, 5000);
             }
         });
     </script>
