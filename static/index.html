@@ -232,10 +232,10 @@
 
         const LOCAL_QUICK_HUBS = [
             { label: "CSMT (Fort)", sublabel: "Mumbai, Maharashtra · 400001", city: "Mumbai", lat: 18.9398, lng: 72.8355 },
-            { label: "Girgaon Chowpatty", sublabel: "Mumbai, Maharashtra · 400004", city: "Mumbai", lat: 18.9543, lng: 72.8127 },
             { label: "Bandra West", sublabel: "Mumbai, Maharashtra · 400050", city: "Mumbai", lat: 19.0596, lng: 72.8295 },
-            { label: "Juhu", sublabel: "Mumbai, Maharashtra · 400049", city: "Mumbai", lat: 19.1075, lng: 72.8263 },
-            { label: "Andheri West", sublabel: "Mumbai, Maharashtra · 400053", city: "Mumbai", lat: 19.1364, lng: 72.8296 },
+            { label: "Connaught Place", sublabel: "New Delhi, Delhi · 110001", city: "Delhi", lat: 28.6315, lng: 77.2167 },
+            { label: "Koramangala", sublabel: "Bengaluru, Karnataka · 560034", city: "Bengaluru", lat: 12.9352, lng: 77.6245 },
+            { label: "Vesu", sublabel: "Surat, Gujarat · 395007", city: "Surat", lat: 21.1418, lng: 72.7709 },
             { label: "Palghar West", sublabel: "Palghar, Maharashtra · 401404", city: "Palghar", lat: 19.6967, lng: 72.7699 }
         ];
 
@@ -330,6 +330,14 @@
             return Number.isInteger(n) ? String(n) : n.toFixed(2);
         }
 
+        function formatLocDisplay(label, city) {
+            const cleanLabel = (label || "").trim();
+            const cleanCity = (city || "").trim();
+            if (!cleanCity) return cleanLabel;
+            if (cleanLabel.toLowerCase().includes(cleanCity.toLowerCase())) return cleanLabel;
+            return `${cleanLabel}, ${cleanCity}`;
+        }
+
         function canonBrandKey(name) {
             return String(name || "")
                 .replace(/\(.*?\)|\[.*?\]/g, " ")
@@ -375,7 +383,7 @@
 
         async function resolveDirectArcGis(text, magicKey) {
             try {
-                let params = `f=json&countryCode=IND&outFields=City,Region,Postal,Place_addr,PlaceName&maxLocations=1&SingleLine=${encodeURIComponent(text)}`;
+                let params = `f=json&countryCode=IND&outFields=City,Nbrhd,Region,Postal,Place_addr,PlaceName&maxLocations=1&SingleLine=${encodeURIComponent(text)}`;
                 if (magicKey) params += `&magicKey=${encodeURIComponent(magicKey)}`;
                 const res = await fetch(`https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?${params}`);
                 if (!res.ok) return null;
@@ -384,11 +392,15 @@
                 if (!best || !best.location) return null;
                 const attrs = best.attributes || {};
                 const city = (attrs.City || text.split(",")[0]).trim();
-                const label = (attrs.PlaceName || text.split(",")[0]).trim();
+                const nbrhd = (attrs.Nbrhd || "").trim();
+                const rawName = (attrs.PlaceName || text.split(",")[0]).trim();
+                const label = nbrhd && !rawName.toLowerCase().includes(nbrhd.toLowerCase()) && nbrhd.toLowerCase() !== city.toLowerCase()
+                    ? `${rawName}, ${nbrhd}`
+                    : rawName;
                 return {
                     label,
                     sublabel: (attrs.Place_addr || best.address || text).trim(),
-                    city: city || label,
+                    city: city || rawName,
                     lat: +Number(best.location.y).toFixed(5),
                     lng: +Number(best.location.x).toFixed(5)
                 };
@@ -411,7 +423,7 @@
             return merged.slice(0, 8);
         }
 
-        // ---------- AUTOCOMPLETE ----------
+        // ---------- AUTOCOMPLETE (LOCATION-AWARE LIVE SUGGESTIONS) ----------
         function debounce(fn, delay) {
             let timer;
             return (...args) => {
@@ -456,7 +468,7 @@
                 }
 
                 if (loadingState && !items.length) {
-                    html += `<div class="ac-loading">Searching colleges, buildings &amp; areas...</div>`;
+                    html += `<div class="ac-loading">${isLocation ? "Searching colleges, buildings &amp; areas..." : "Finding nearby dishes &amp; local cafes..."}</div>`;
                 } else if (items.length) {
                     html += items.map((item, idx) => {
                         const main = isLocation ? item.label : item.name;
@@ -521,7 +533,13 @@
                 }
 
                 try {
-                    const res = await fetch(`${API_BASE}${endpoint}?q=${encodeURIComponent(q)}`);
+                    if (q.length >= 2 && !items.length) renderMenu(true);
+                    const params = new URLSearchParams({ q });
+                    if (state.selectedLoc.lat !== null && state.selectedLoc.lng !== null) {
+                        params.set("lat", state.selectedLoc.lat);
+                        params.set("lng", state.selectedLoc.lng);
+                    }
+                    const res = await fetch(`${API_BASE}${endpoint}?${params.toString()}`);
                     const data = await res.json();
                     if (currentSeq !== reqSeq) return;
                     items = data.suggestions || [];
@@ -532,7 +550,7 @@
                     items = [];
                     renderMenu(false);
                 }
-            }, isLocation ? 160 : 110);
+            }, isLocation ? 160 : 140);
 
             input.addEventListener("focus", () => {
                 closeAllDropdowns();
@@ -623,9 +641,7 @@
                     }
 
                     if (resolved) {
-                        const displayText = resolved.city && resolved.label.toLowerCase() !== resolved.city.toLowerCase()
-                            ? `${resolved.label}, ${resolved.city}`
-                            : resolved.label;
+                        const displayText = formatLocDisplay(resolved.label, resolved.city);
                         els.city.value = displayText;
                         state.selectedLoc = {
                             label: displayText,
@@ -639,9 +655,7 @@
                     }
                 }
 
-                const displayText = loc.city && loc.label.toLowerCase() !== loc.city.toLowerCase()
-                    ? `${loc.label}, ${loc.city}`
-                    : loc.label;
+                const displayText = formatLocDisplay(loc.label, loc.city);
                 els.city.value = displayText;
                 state.selectedLoc = {
                     label: displayText,
@@ -665,9 +679,7 @@
                     try {
                         const res = await fetch(`${API_BASE}/api/reverse-geocode?lat=${lat}&lng=${lng}`);
                         const loc = await res.json();
-                        const displayText = loc.city && loc.label.toLowerCase() !== loc.city.toLowerCase()
-                            ? `${loc.label}, ${loc.city}`
-                            : (loc.label || "Current Location");
+                        const displayText = formatLocDisplay(loc.label || "Current Location", loc.city);
                         els.city.value = displayText;
                         state.selectedLoc = {
                             label: displayText,
