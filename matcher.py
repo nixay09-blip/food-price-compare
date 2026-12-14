@@ -1,167 +1,268 @@
+from difflib import SequenceMatcher
 import re
 
-GENERIC_FOOD_WORDS = {
-    "pizza", "pizzas", "burger", "burgers", "biryani", "cafe",
-    "kitchen", "restaurant", "express", "india", "pure", "veg", "foods", "food"
+GENERIC_WORDS = {
+    "restaurant", "restaurants", "cafe", "kitchen", "india", "pure", "veg",
+    "foods", "food", "express", "locality", "outlet", "store", "the", "by",
+    "delivery", "online", "original", "official", "family", "dining",
 }
 
-# Brand-exclusive dishes: ye sirf apne asli brand ke under hi match honge
-EXCLUSIVE_DISH_BRANDS = {
-    "mcaloo": "mcdonald",
-    "mcveggie": "mcdonald",
-    "mcchicken": "mcdonald",
-    "mcspicy": "mcdonald",
-    "mcpuff": "mcdonald",
-    "mcflurry": "mcdonald",
-    "maharaja mac": "mcdonald",
-    "whopper": "burger king",
-    "bk classic": "burger king",
-    "zinger": "kfc",
-    "chizza": "kfc",
-    "chicken dominator": "domino",
-    "peppy paneer": "domino",
-    "indie tandoori": "domino",
+FOOD_SUFFIX_WORDS = {
+    "pizza", "pizzas", "burger", "burgers", "biryani", "coffee", "bakery",
 }
 
-CANONICAL_BRAND_ALIASES = {
-    "mcdonald": ["mcdonald", "mcdonalds", "mcdelivery"],
-    "domino": ["domino", "dominos"],
-    "la pinoz": ["la pinoz", "lapinoz", "la pino"],
-    "wendy": ["wendy", "wendys"],
-    "good flippin": ["good flippin", "good flippins"],
-    "wow momo": ["wow momo", "wow momos"],
+BRAND_ALIASES = {
+    "mcd": "mcdonalds",
+    "mcdonald": "mcdonalds",
+    "mcdonalds": "mcdonalds",
+    "mcdelivery": "mcdonalds",
+    "bk": "burger king",
+    "burgerking": "burger king",
+    "domino": "dominos",
+    "dominos": "dominos",
+    "dominos pizza": "dominos",
+    "domino pizza": "dominos",
+    "pizzahut": "pizza hut",
+    "pizza hut": "pizza hut",
+    "lapinoz": "la pinoz",
+    "la pinoz": "la pinoz",
+    "la pinoz pizza": "la pinoz",
+    "lapino": "la pinoz",
+    "ovenstory": "oven story",
+    "oven story": "oven story",
+    "oven story pizza": "oven story",
+    "mojo": "mojo pizza",
+    "mojopizza": "mojo pizza",
+    "mojo pizza": "mojo pizza",
+    "mojo pizza 2x toppings": "mojo pizza",
+    "box8": "box8",
+    "box 8": "box8",
+    "box8 desi meals": "box8",
+    "kfc": "kfc",
+    "subway": "subway",
+    "wendy": "wendys",
+    "wendys": "wendys",
+    "wendys burgers": "wendys",
+    "wowmomo": "wow momo",
+    "wow momo": "wow momo",
+    "behrouz": "behrouz biryani",
+    "behrouz biryani": "behrouz biryani",
+    "bbk": "biryani by kilo",
+    "biryani by kilo": "biryani by kilo",
+    "faasos": "faasos",
+    "starbucks": "starbucks",
+    "starbucks coffee": "starbucks",
+    "theobroma": "theobroma",
+    "good flippin": "good flippin burgers",
+    "good flippin burgers": "good flippin burgers",
+    "burger singh": "burger singh",
+    "chinese wok": "chinese wok",
 }
 
-def normalize_brand(name: str) -> str:
-    name = (name or "").lower().strip()
-    name = re.sub(r"[^a-z0-9\s]", "", name)
-    for word in ["restaurant", "cafe", "kitchen", "india", "pure veg"]:
-        name = re.sub(rf"\b{word}\b", "", name)
-    return " ".join(name.split())
+
+def strip_locality_tag(name: str) -> str:
+    """Removes '(Palghar)', '- Vile Parle', '| Andheri' suffixes from restaurant names."""
+    s = re.sub(r"\(.*?\)|\[.*?\]", " ", name or "")
+    s = re.split(r"\s[-|–—]\s|,", s)[0]
+    return re.sub(r"\s+", " ", s).strip()
+
 
 def canonical_brand_key(name: str) -> str:
-    norm = normalize_brand(name)
-    if not norm:
-        return ""
-    for canonical, variants in CANONICAL_BRAND_ALIASES.items():
-        for v in variants:
-            if norm == v or norm.startswith(v + " "):
-                return canonical
-    core_words = [w for w in norm.split() if w not in GENERIC_FOOD_WORDS]
-    if core_words:
-        return " ".join(core_words)
-    return norm
+    base = strip_locality_tag(name).lower()
+    # Merge apostrophes cleanly: domino's -> dominos, la pino'z -> la pinoz
+    base = re.sub(r"['’`]", "", base)
+    base = re.sub(r"[^a-z0-9\s]", " ", base)
+    tokens = [w for w in base.split() if w and w not in GENERIC_WORDS]
+    joined = " ".join(tokens).strip()
 
-def get_exclusive_owner(dish_name: str) -> str:
-    low = (dish_name or "").lower()
-    for keyword, owner in EXCLUSIVE_DISH_BRANDS.items():
-        if keyword in low:
-            return owner
-    return ""
+    if not joined:
+        return re.sub(r"[^a-z0-9]", "", (name or "").lower())
 
-def is_brand_match(rest_name: str, target_brand: str) -> bool:
-    r = normalize_brand(rest_name)
-    t = normalize_brand(target_brand)
-    if not r or not t:
+    if joined in BRAND_ALIASES:
+        return BRAND_ALIASES[joined]
+
+    compact = joined.replace(" ", "")
+    if compact in BRAND_ALIASES:
+        return BRAND_ALIASES[compact]
+
+    # Check prefix matches against known major chains
+    for alias, canon in BRAND_ALIASES.items():
+        if len(alias) >= 4 and (joined == alias or joined.startswith(alias + " ")):
+            return canon
+
+    return joined
+
+
+def brands_are_same(name_a: str, name_b: str) -> bool:
+    key_a = canonical_brand_key(name_a)
+    key_b = canonical_brand_key(name_b)
+    if not key_a or not key_b:
         return False
-
-    if t in r:
+    if key_a == key_b:
         return True
 
-    r_canon = canonical_brand_key(rest_name)
-    t_canon = canonical_brand_key(target_brand)
-    if r_canon and t_canon and (t_canon == r_canon or t_canon in r_canon):
+    # Strip generic food words only if meaningful core words remain
+    core_a = [w for w in key_a.split() if w not in FOOD_SUFFIX_WORDS and len(w) > 1]
+    core_b = [w for w in key_b.split() if w not in FOOD_SUFFIX_WORDS and len(w) > 1]
+
+    if core_a and core_b:
+        ca_str = " ".join(core_a)
+        cb_str = " ".join(core_b)
+        if ca_str == cb_str:
+            return True
+        if len(ca_str) >= 4 and len(cb_str) >= 4:
+            if ca_str in cb_str or cb_str in ca_str:
+                return True
+            if SequenceMatcher(None, ca_str, cb_str).ratio() >= 0.86:
+                return True
+
+    return SequenceMatcher(None, key_a, key_b).ratio() >= 0.88
+
+
+def matches_target_brand(restaurant_name: str, target_brand: str) -> bool:
+    if not target_brand or not target_brand.strip():
+        return False
+    if brands_are_same(restaurant_name, target_brand):
         return True
 
-    t_core = [w for w in t.split() if w not in GENERIC_FOOD_WORDS and len(w) > 2]
-    if not t_core:
-        return r == t
+    r_key = canonical_brand_key(restaurant_name)
+    t_key = canonical_brand_key(target_brand)
+    if t_key in r_key or r_key in t_key:
+        return True
 
-    if len(t.split()) >= 2 and t.split()[0] in GENERIC_FOOD_WORDS:
-        return all(w in r for w in t.split())
+    t_core = [w for w in t_key.split() if w not in FOOD_SUFFIX_WORDS and len(w) > 2]
+    if t_core and all(w in r_key or (w.endswith("s") and w[:-1] in r_key) for w in t_core):
+        return True
 
-    return all(w in r or (w.endswith("s") and w[:-1] in r) for w in t_core)
+    return False
 
-def _safe_float(val, default: float = 0.0) -> float:
-    try:
-        return float(val) if val is not None else default
-    except (TypeError, ValueError):
-        return default
 
-def calculate_best_deal(raw_items: list, target_brand: str = ""):
-    processed = []
+def enrich_item(raw: dict) -> dict:
+    base_price = round(float(raw.get("base_price") or 0), 2)
+    delivery_fee = round(float(raw.get("delivery_fee") if raw.get("delivery_fee") is not None else 35), 2)
+    packaging_fee = round(float(raw.get("packaging_fee") if raw.get("packaging_fee") is not None else 20), 2)
+    platform_fee = round(float(raw.get("platform_fee") if raw.get("platform_fee") is not None else 10), 2)
+    discount = round(float(raw.get("discount") or 0), 2)
+    gst = round(base_price * 0.05, 2)
+    final_price = round(max(0.0, base_price + delivery_fee + packaging_fee + platform_fee + gst - discount), 2)
 
-    for item in raw_items:
-        base = _safe_float(item.get("base_price"), 0.0)
-        if base <= 0:
+    return {
+        "app": raw.get("app", "Swiggy"),
+        "restaurant": raw.get("restaurant", "Restaurant"),
+        "dish_name": raw.get("dish_name", ""),
+        "base_price": base_price,
+        "delivery_fee": delivery_fee,
+        "packaging_fee": packaging_fee,
+        "platform_fee": platform_fee,
+        "gst": gst,
+        "discount": discount,
+        "final_price": final_price,
+        "distance_km": float(raw.get("distance_km") if raw.get("distance_km") is not None else 99.0),
+        "url": raw.get("url", ""),
+    }
+
+
+def _dedupe_per_app_and_brand(items: list) -> list:
+    """Keeps only the best single offer per (app, canonical_brand)."""
+    best_map = {}
+    for item in items:
+        if item["base_price"] <= 0:
             continue
+        app = item["app"]
+        b_key = canonical_brand_key(item["restaurant"])
 
-        # Block fake cross-brand matches for signature items
-        owner = get_exclusive_owner(item.get("dish_name", ""))
-        if owner and owner not in normalize_brand(item.get("restaurant", "")):
-            continue
+        # Reuse existing fuzzy-matching key for the same app
+        matched_key = None
+        for (ex_app, ex_brand) in best_map:
+            if ex_app == app and (ex_brand == b_key or brands_are_same(ex_brand, b_key)):
+                matched_key = (ex_app, ex_brand)
+                break
 
-        delivery = _safe_float(item.get("delivery_fee"), 0.0)
-        packaging = _safe_float(item.get("packaging_fee"), 0.0)
-        platform = _safe_float(item.get("platform_fee"), 0.0)
-        discount = _safe_float(item.get("discount"), 0.0)
-        gst = round(base * 0.05, 2)
-        final_price = round(max(0.0, base + delivery + packaging + platform + gst - discount), 2)
+        slot = matched_key or (app, b_key)
+        if slot not in best_map:
+            best_map[slot] = item
+        else:
+            prev = best_map[slot]
+            # Prefer closer outlet if available, otherwise lower final price
+            prev_rank = (round(prev["distance_km"], 1), prev["final_price"])
+            curr_rank = (round(item["distance_km"], 1), item["final_price"])
+            if curr_rank < prev_rank:
+                best_map[slot] = item
 
-        processed.append({
-            **item,
-            "base_price": base,
-            "delivery_fee": delivery,
-            "packaging_fee": packaging,
-            "platform_fee": platform,
-            "discount": discount,
-            "gst": gst,
-            "final_price": final_price,
-            "brand_key": canonical_brand_key(item.get("restaurant", ""))
-        })
+    return sorted(best_map.values(), key=lambda x: (x["final_price"], x["base_price"]))
 
-    processed.sort(key=lambda x: x["final_price"])
 
+def calculate_best_deal(raw_results: list, target_brand: str = "") -> dict:
+    enriched = [enrich_item(r) for r in (raw_results or []) if isinstance(r, dict) and (r.get("base_price") or 0) > 0]
+    all_options = _dedupe_per_app_and_brand(enriched)
+
+    if not all_options:
+        return {
+            "all_options": [],
+            "best_overall": None,
+            "target_brand_options": [],
+            "same_brand_groups": [],
+            "other_options": [],
+        }
+
+    best_overall = all_options[0]
+    target_brand_clean = (target_brand or "").strip()
+
+    # 1. Target brand battle (at most 1 best option per app: Swiggy & Zomato)
     target_brand_options = []
     other_options = []
 
-    if target_brand.strip():
+    if target_brand_clean:
         per_app_target = {}
-        for item in processed:
-            if is_brand_match(item["restaurant"], target_brand):
-                if item["app"] not in per_app_target:
-                    per_app_target[item["app"]] = item
+        for opt in all_options:
+            if matches_target_brand(opt["restaurant"], target_brand_clean):
+                app = opt["app"]
+                if app not in per_app_target or opt["final_price"] < per_app_target[app]["final_price"]:
+                    per_app_target[app] = opt
             else:
-                other_options.append(item)
+                other_options.append(opt)
+
         target_brand_options = sorted(per_app_target.values(), key=lambda x: x["final_price"])
+        other_options.sort(key=lambda x: (x["final_price"], x["base_price"]))
     else:
-        other_options = processed
+        other_options = list(all_options)
+
+    # 2. Same-brand cross-platform comparison groups (brands present on both Swiggy & Zomato)
+    brand_clusters = []
+    for opt in all_options:
+        placed = False
+        for cluster in brand_clusters:
+            if brands_are_same(cluster["key"], opt["restaurant"]):
+                app = opt["app"]
+                if app not in cluster["by_app"] or opt["final_price"] < cluster["by_app"][app]["final_price"]:
+                    cluster["by_app"][app] = opt
+                placed = True
+                break
+        if not placed:
+            clean_label = strip_locality_tag(opt["restaurant"]) or opt["restaurant"]
+            brand_clusters.append({
+                "key": canonical_brand_key(opt["restaurant"]),
+                "brand_name": clean_label,
+                "by_app": {opt["app"]: opt},
+            })
 
     same_brand_groups = []
-    if not target_brand.strip():
-        brand_map = {}
-        for item in processed:
-            key = item["brand_key"]
-            if key:
-                brand_map.setdefault(key, []).append(item)
+    for cluster in brand_clusters:
+        if len(cluster["by_app"]) >= 2:
+            opts = sorted(cluster["by_app"].values(), key=lambda x: x["final_price"])
+            savings = round(opts[-1]["final_price"] - opts[0]["final_price"], 2)
+            same_brand_groups.append({
+                "brand_name": cluster["brand_name"],
+                "savings": savings,
+                "options": opts,
+            })
 
-        for key, items in brand_map.items():
-            apps = {i["app"] for i in items}
-            if len(apps) >= 2:
-                per_app = {}
-                for i in items:
-                    if i["app"] not in per_app:
-                        per_app[i["app"]] = i
-                sorted_g = sorted(per_app.values(), key=lambda x: x["final_price"])
-                same_brand_groups.append({
-                    "brand_name": sorted_g[0]["restaurant"],
-                    "options": sorted_g
-                })
+    same_brand_groups.sort(key=lambda g: (-g["savings"], g["options"][0]["final_price"]))
 
     return {
-        "best_overall": processed[0] if processed else None,
+        "all_options": all_options,
+        "best_overall": best_overall,
         "target_brand_options": target_brand_options,
         "same_brand_groups": same_brand_groups,
         "other_options": other_options,
-        "all_options": processed
     }
