@@ -43,9 +43,6 @@ BROWSER_UA = (
     "Chrome/131.0.0.0 Safari/537.36"
 )
 
-SWIGGY_HOME = "https://www.swiggy.com/"
-ZOMATO_HOME = "https://www.zomato.com/"
-
 POPULAR_DISHES = [
     {"name": "Crispy Veg Burger", "tag": "Burger"},
     {"name": "McAloo Tikki Burger", "tag": "Burger"},
@@ -93,7 +90,7 @@ POPULAR_DISHES = [
 POPULAR_BRANDS = [
     {"name": "Burger King", "tag": "Burgers", "aliases": ["bk", "burgerking"], "direct_url": "https://www.burgerking.in/"},
     {"name": "McDonald's", "tag": "Burgers", "aliases": ["mcd", "mcdonalds", "mcdelivery"], "direct_url": "https://www.mcdelivery.co.in/"},
-    {"name": "Domino's Pizza", "tag": "Pizza", "aliases": ["dominos", "domino"], "direct_url": "https://pizzaonline.dominos.co.in/"},
+    {"name": "Domino's Pizza", "tag": "Pizza", "aliases": ["dominos", "domino"], "direct_url": "https://www.dominos.co.in/"},
     {"name": "Pizza Hut", "tag": "Pizza", "aliases": ["pizzahut"], "direct_url": "https://www.pizzahut.co.in/"},
     {"name": "KFC", "tag": "Burgers & Chicken", "aliases": ["kfc"], "direct_url": "https://online.kfc.co.in/"},
     {"name": "Subway", "tag": "Subs & Salads", "aliases": ["subway"], "direct_url": ""},
@@ -128,6 +125,7 @@ METRO_QUICK_CITIES = {
     "bengaluru", "bangalore", "hyderabad", "chennai", "kolkata", "ahmedabad", "surat"
 }
 
+
 class SearchRequest(BaseModel):
     dish: str
     brand: str = ""
@@ -137,12 +135,15 @@ class SearchRequest(BaseModel):
     lng: Optional[float] = None
     force_refresh: bool = False
 
+
 def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
 
 def _clean_admin_name(text: str) -> str:
     t = re.sub(r"\b(City District|Suburban District|District|Taluka|Tehsil|Division)\b", "", text or "", flags=re.I)
     return re.sub(r"\s+", " ", t).strip(" ,")
+
 
 def _canonical_aggregator_city(city: str, lat: Optional[float] = None, lng: Optional[float] = None) -> str:
     if lat is not None and lng is not None:
@@ -161,6 +162,7 @@ def _canonical_aggregator_city(city: str, lat: Optional[float] = None, lng: Opti
         return "Mumbai"
     return _clean_admin_name(city)
 
+
 def _http_get_json(url: str, timeout: int = 4, extra_headers: dict = None):
     headers = {
         "User-Agent": BROWSER_UA,
@@ -178,6 +180,7 @@ def _http_get_json(url: str, timeout: int = 4, extra_headers: dict = None):
             except Exception:
                 pass
         return json.loads(raw.decode("utf-8", errors="ignore"))
+
 
 # ---------- GOOGLE PLACES API (NEW) - EXACT COMPARIFY-STYLE SEARCH ----------
 def _google_places_autocomplete_sync(query: str):
@@ -224,6 +227,7 @@ def _google_places_autocomplete_sync(query: str):
     except Exception as e:
         print("Google Places Autocomplete warning:", e)
         return []
+
 
 def _google_place_details_sync(place_id: str):
     if not GOOGLE_MAPS_API_KEY or not place_id:
@@ -274,6 +278,7 @@ def _google_place_details_sync(place_id: str):
         print("Google Place Details warning:", e)
         return None
 
+
 # ---------- FALLBACKS (ARCGIS + ZOMATO) ----------
 def _arcgis_india_suggest_sync(query: str):
     try:
@@ -307,6 +312,7 @@ def _arcgis_india_suggest_sync(query: str):
     except Exception:
         return []
 
+
 def _arcgis_resolve_sync(text: str, magic_key: str = ""):
     try:
         params = f"f=json&countryCode=IND&outFields=City,Region,Postal,Place_addr,PlaceName&maxLocations=1&SingleLine={urllib.parse.quote(text)}"
@@ -338,6 +344,7 @@ def _arcgis_resolve_sync(text: str, magic_key: str = ""):
     except Exception:
         return None
 
+
 def _zomato_location_search_sync(query: str):
     try:
         url = f"https://www.zomato.com/webroutes/location/search?q={urllib.parse.quote(query)}"
@@ -346,7 +353,7 @@ def _zomato_location_search_sync(query: str):
             impersonate="chrome",
             headers={
                 "Accept": "application/json, text/plain, */*",
-                "Referer": ZOMATO_HOME,
+                "Referer": "https://www.zomato.com",
                 "x-requested-with": "XMLHttpRequest",
             },
             timeout=4,
@@ -377,6 +384,7 @@ def _zomato_location_search_sync(query: str):
         return out
     except Exception:
         return []
+
 
 def _geocode_any_indian_place_sync(query: str):
     q = (query or "").strip()
@@ -412,6 +420,7 @@ def _geocode_any_indian_place_sync(query: str):
 
     return None
 
+
 def _search_indian_locations_sync(query: str):
     q = query.strip()
     if len(q) < 2:
@@ -446,6 +455,7 @@ def _search_indian_locations_sync(query: str):
 
     return results[:8]
 
+
 def _reverse_geocode_sync(lat: float, lng: float):
     try:
         url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lng}&addressdetails=1"
@@ -466,6 +476,7 @@ def _reverse_geocode_sync(lat: float, lng: float):
         }
     except Exception:
         return {"label": "Current Location", "sublabel": "GPS Locked", "city": "", "lat": lat, "lng": lng}
+
 
 def get_direct_options(dish: str, brand: str, location: str):
     options = []
@@ -490,7 +501,7 @@ def get_direct_options(dish: str, brand: str, location: str):
                 break
 
     if "pizza" in d_low:
-        add_opt("Domino's Pizza Official", "Direct store delivery & official menu prices", "https://pizzaonline.dominos.co.in/")
+        add_opt("Domino's Pizza Official", "Direct store delivery & official menu prices", "https://www.dominos.co.in/")
         if is_metro:
             add_opt("EatClub (MOJO Pizza)", "Flat member discounts", "https://eatclub.in/")
     elif "burger" in d_low or "tikki" in d_low or "whopper" in d_low:
@@ -507,10 +518,12 @@ def get_direct_options(dish: str, brand: str, location: str):
 
     return options[:3]
 
+
 def _prune_cache(now: float):
     expired = [k for k, (ts, _) in CACHE.items() if now - ts >= CACHE_TTL]
     for k in expired:
         CACHE.pop(k, None)
+
 
 @app.get("/")
 async def home():
@@ -519,14 +532,17 @@ async def home():
         return {"message": "Food Compare API is running."}
     return FileResponse(html_path)
 
+
 @app.get("/api/health")
 async def health():
     return {"status": "ok", "google_places": bool(GOOGLE_MAPS_API_KEY), "cache_entries": len(CACHE)}
+
 
 @app.get("/api/suggest/location")
 async def suggest_location(q: str = Query("", max_length=100)):
     items = await asyncio.to_thread(_search_indian_locations_sync, q)
     return {"suggestions": items}
+
 
 @app.get("/api/resolve-place")
 async def resolve_place(
@@ -544,10 +560,12 @@ async def resolve_place(
             return info
     raise HTTPException(status_code=404, detail="Could not resolve place coordinates.")
 
+
 @app.get("/api/reverse-geocode")
 async def reverse_geocode(lat: float, lng: float):
     info = await asyncio.to_thread(_reverse_geocode_sync, lat, lng)
     return info
+
 
 @app.get("/api/suggest/dish")
 async def suggest_dish(q: str = Query("", max_length=80)):
@@ -562,6 +580,7 @@ async def suggest_dish(q: str = Query("", max_length=80)):
             seen.add(d["name"])
             merged.append(d)
     return {"suggestions": merged[:7]}
+
 
 @app.get("/api/suggest/brand")
 async def suggest_brand(q: str = Query("", max_length=80)):
@@ -578,6 +597,7 @@ async def suggest_brand(q: str = Query("", max_length=80)):
                 seen.add(b["name"])
                 merged.append({"name": b["name"], "tag": b["tag"]})
     return {"suggestions": merged[:7]}
+
 
 @app.post("/api/compare")
 async def compare_prices(request: SearchRequest):
