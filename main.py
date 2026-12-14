@@ -34,6 +34,20 @@ CACHE = {}
 CACHE_TTL = 300
 SCRAPE_LOCK = asyncio.Lock()
 
+# Persistent warmed Chrome-TLS session for Swiggy Place Autocomplete
+SWIGGY_SESSION = curl_requests.Session(impersonate="chrome")
+SWIGGY_WARMED = False
+
+def _get_swiggy_session():
+    global SWIGGY_WARMED
+    if not SWIGGY_WARMED:
+        try:
+            SWIGGY_SESSION.get("https://www.swiggy.com/", timeout=4)
+            SWIGGY_WARMED = True
+        except Exception:
+            pass
+    return SWIGGY_SESSION
+
 POPULAR_DISHES = [
     {"name": "Crispy Veg Burger", "tag": "Burger"},
     {"name": "McAloo Tikki Burger", "tag": "Burger"},
@@ -104,23 +118,10 @@ POPULAR_BRANDS = [
 SERVICEABLE_HUBS = [
     {"label": "CSMT (Fort)", "sublabel": "Mumbai, Maharashtra · 400001", "city": "Mumbai", "pin": "400001", "kw": "csmt fort churchgate marine lines", "lat": 18.9398, "lng": 72.8355},
     {"label": "Girgaon Chowpatty", "sublabel": "Mumbai, Maharashtra · 400004", "city": "Mumbai", "pin": "400004", "kw": "girgaon girgaum chowpatty charni road opera house", "lat": 18.9543, "lng": 72.8127},
-    {"label": "Colaba", "sublabel": "Mumbai, Maharashtra · 400005", "city": "Mumbai", "pin": "400005", "kw": "colaba cuffe parade", "lat": 18.9067, "lng": 72.8147},
-    {"label": "Lower Parel", "sublabel": "Mumbai, Maharashtra · 400013", "city": "Mumbai", "pin": "400013", "kw": "lower parel worli prabhadevi", "lat": 18.9977, "lng": 72.8376},
-    {"label": "Dadar West", "sublabel": "Mumbai, Maharashtra · 400028", "city": "Mumbai", "pin": "400028", "kw": "dadar matunga mahim", "lat": 19.0178, "lng": 72.8478},
     {"label": "Bandra West", "sublabel": "Mumbai, Maharashtra · 400050", "city": "Mumbai", "pin": "400050", "kw": "bandra khar santacruz", "lat": 19.0596, "lng": 72.8295},
     {"label": "Juhu", "sublabel": "Mumbai, Maharashtra · 400049", "city": "Mumbai", "pin": "400049", "kw": "juhu vile parle beach tara road", "lat": 19.1075, "lng": 72.8263},
     {"label": "Andheri West", "sublabel": "Mumbai, Maharashtra · 400053", "city": "Mumbai", "pin": "400053", "kw": "andheri lokhandwala versova", "lat": 19.1364, "lng": 72.8296},
-    {"label": "Powai", "sublabel": "Mumbai, Maharashtra · 400076", "city": "Mumbai", "pin": "400076", "kw": "powai hiranandani chandivali", "lat": 19.1176, "lng": 72.9060},
-    {"label": "Goregaon West", "sublabel": "Mumbai, Maharashtra · 400062", "city": "Mumbai", "pin": "400062", "kw": "goregaon malad", "lat": 19.1663, "lng": 72.8526},
-    {"label": "Borivali West", "sublabel": "Mumbai, Maharashtra · 400092", "city": "Mumbai", "pin": "400092", "kw": "borivali dahisar kandivali", "lat": 19.2307, "lng": 72.8567},
-    {"label": "Thane West", "sublabel": "Thane, Maharashtra · 400601", "city": "Thane", "pin": "400601", "kw": "thane ghodbunder viviana", "lat": 19.2183, "lng": 72.9781},
-    {"label": "Vashi", "sublabel": "Navi Mumbai, Maharashtra · 400703", "city": "Mumbai", "pin": "400703", "kw": "vashi nerul belapur navi mumbai", "lat": 19.0771, "lng": 72.9986},
-    {"label": "Palghar West", "sublabel": "Palghar, Maharashtra · 401404", "city": "Palghar", "pin": "401404", "kw": "palghar mahim road sjchs", "lat": 19.6967, "lng": 72.7699},
-    {"label": "Boisar", "sublabel": "Palghar District, Maharashtra · 401501", "city": "Boisar", "pin": "401501", "kw": "boisar tarapur", "lat": 19.8036, "lng": 72.7561},
-    {"label": "Koregaon Park", "sublabel": "Pune, Maharashtra · 411001", "city": "Pune", "pin": "411001", "kw": "koregaon park kalyani nagar viman nagar", "lat": 18.5362, "lng": 73.8940},
-    {"label": "Koramangala", "sublabel": "Bengaluru, Karnataka · 560034", "city": "Bangalore", "pin": "560034", "kw": "koramangala hsr layout", "lat": 12.9352, "lng": 77.6245},
-    {"label": "Connaught Place", "sublabel": "New Delhi, Delhi · 110001", "city": "Delhi", "pin": "110001", "kw": "connaught place cp karol bagh", "lat": 28.6315, "lng": 77.2167},
-    {"label": "Vesu", "sublabel": "Surat, Gujarat · 395007", "city": "Surat", "pin": "395007", "kw": "vesu piplod adajan", "lat": 21.1418, "lng": 72.7709},
+    {"label": "Palghar West", "sublabel": "Palghar, Maharashtra · 401404", "city": "Palghar", "pin": "401404", "kw": "palghar mahim road", "lat": 19.6967, "lng": 72.7699},
 ]
 
 METRO_QUICK_CITIES = {
@@ -145,7 +146,7 @@ def _clean_admin_name(text: str) -> str:
     t = re.sub(r"\b(City District|Suburban District|District|Taluka|Tehsil|Division)\b", "", text or "", flags=re.I)
     return re.sub(r"\s+", " ", t).strip(" ,")
 
-def _http_get_json(url: str, timeout: int = 3):
+def _http_get_json(url: str, timeout: int = 4):
     req = urllib.request.Request(
         url,
         headers={
@@ -156,19 +157,20 @@ def _http_get_json(url: str, timeout: int = 3):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
-# ---------- SWIGGY & ZOMATO LIVE PLACE AUTOCOMPLETE ----------
+# ---------- SWIGGY + ZOMATO + ARCGIS INDIA POI AUTOCOMPLETE ----------
 def _swiggy_place_autocomplete_sync(query: str):
     try:
+        sess = _get_swiggy_session()
         url = f"https://www.swiggy.com/dapi/misc/place-autocomplete?input={urllib.parse.quote(query)}&types="
-        r = curl_requests.get(
+        r = sess.get(
             url,
-            impersonate="chrome",
             headers={
                 "Accept": "application/json, text/plain, */*",
                 "Referer": "https://www.swiggy.com/",
                 "Origin": "https://www.swiggy.com",
+                "__fetch_req__": "true",
             },
-            timeout=3,
+            timeout=4,
         )
         if r.status_code != 200:
             return []
@@ -186,6 +188,7 @@ def _swiggy_place_autocomplete_sync(query: str):
                 "sublabel": sec_text.strip(),
                 "city": "",
                 "place_id": place_id,
+                "magic_key": "",
                 "lat": None,
                 "lng": None,
                 "source": "swiggy",
@@ -197,14 +200,15 @@ def _swiggy_place_autocomplete_sync(query: str):
 
 def _swiggy_resolve_place_id_sync(place_id: str):
     try:
+        sess = _get_swiggy_session()
         url = f"https://www.swiggy.com/dapi/misc/address-recommend?place_id={urllib.parse.quote(place_id)}"
-        r = curl_requests.get(
+        r = sess.get(
             url,
-            impersonate="chrome",
             headers={
                 "Accept": "application/json, text/plain, */*",
                 "Referer": "https://www.swiggy.com/",
                 "Origin": "https://www.swiggy.com",
+                "__fetch_req__": "true",
             },
             timeout=4,
         )
@@ -243,6 +247,69 @@ def _swiggy_resolve_place_id_sync(place_id: str):
         print("Swiggy resolve place error:", e)
         return None
 
+def _arcgis_india_suggest_sync(query: str):
+    """Google-like Indian POI/college/building/area autocomplete via ArcGIS World Geocoder."""
+    try:
+        url = (
+            "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/suggest"
+            f"?f=json&countryCode=IND&maxSuggestions=6&text={urllib.parse.quote(query)}"
+        )
+        data = _http_get_json(url, timeout=4)
+        out = []
+        for s in data.get("suggestions") or []:
+            full_text = (s.get("text") or "").strip()
+            magic_key = s.get("magicKey") or ""
+            if not full_text:
+                continue
+            parts = [p.strip() for p in full_text.split(",") if p.strip() and p.strip().upper() != "IND"]
+            main = parts[0] if parts else full_text
+            sub = ", ".join(parts[1:]) if len(parts) > 1 else "India"
+            out.append({
+                "label": main,
+                "sublabel": sub,
+                "city": parts[-2] if len(parts) >= 2 else main,
+                "place_id": "",
+                "magic_key": magic_key,
+                "full_text": full_text,
+                "lat": None,
+                "lng": None,
+                "source": "arcgis",
+            })
+        return out
+    except Exception as e:
+        print("ArcGIS suggest warning:", e)
+        return []
+
+def _arcgis_resolve_sync(text: str, magic_key: str = ""):
+    try:
+        params = f"f=json&countryCode=IND&outFields=City,Region,Postal,Place_addr,PlaceName&maxLocations=1&SingleLine={urllib.parse.quote(text)}"
+        if magic_key:
+            params += f"&magicKey={urllib.parse.quote(magic_key)}"
+        url = f"https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?{params}"
+        data = _http_get_json(url, timeout=4)
+        cands = data.get("candidates") or []
+        if not cands:
+            return None
+        best = cands[0]
+        loc = best.get("location") or {}
+        attrs = best.get("attributes") or {}
+        lat, lng = loc.get("y"), loc.get("x")
+        if lat is None or lng is None:
+            return None
+        city = _clean_admin_name(attrs.get("City") or text.split(",")[0])
+        place_name = (attrs.get("PlaceName") or text.split(",")[0]).strip()
+        place_addr = (attrs.get("Place_addr") or best.get("address") or text).strip()
+        return {
+            "label": place_name,
+            "sublabel": place_addr,
+            "city": city or place_name,
+            "lat": round(float(lat), 5),
+            "lng": round(float(lng), 5),
+        }
+    except Exception as e:
+        print("ArcGIS resolve warning:", e)
+        return None
+
 def _zomato_location_search_sync(query: str):
     try:
         url = f"https://www.zomato.com/webroutes/location/search?q={urllib.parse.quote(query)}"
@@ -254,7 +321,7 @@ def _zomato_location_search_sync(query: str):
                 "Referer": "https://www.zomato.com/",
                 "x-requested-with": "XMLHttpRequest",
             },
-            timeout=3,
+            timeout=4,
         )
         if r.status_code != 200:
             return []
@@ -272,6 +339,7 @@ def _zomato_location_search_sync(query: str):
                 "sublabel": title if "," in title else (city or "India"),
                 "city": city or title.split(",")[0].strip(),
                 "place_id": "",
+                "magic_key": "",
                 "lat": round(float(lat), 5) if lat else None,
                 "lng": round(float(lng), 5) if lng else None,
                 "source": "zomato",
@@ -279,40 +347,6 @@ def _zomato_location_search_sync(query: str):
         return out
     except Exception as e:
         print("Zomato location search warning:", e)
-        return []
-
-def _photon_location_search_sync(query: str):
-    try:
-        encoded = urllib.parse.quote(query)
-        photon_url = f"https://photon.komoot.io/api/?q={encoded}&limit=6&bbox=68.1,6.5,97.4,35.7&lang=en"
-        data = _http_get_json(photon_url, timeout=3)
-        out = []
-        for feat in data.get("features", []):
-            props = feat.get("properties", {})
-            if props.get("countrycode", "IN").upper() != "IN":
-                continue
-            coords = feat.get("geometry", {}).get("coordinates", [])
-            if len(coords) < 2:
-                continue
-            lng, lat = float(coords[0]), float(coords[1])
-            name = _clean_admin_name(props.get("name") or props.get("locality") or props.get("city") or "")
-            city = _clean_admin_name(props.get("city") or props.get("town") or props.get("county") or props.get("district") or name)
-            state = _clean_admin_name(props.get("state") or "")
-            postcode = props.get("postcode") or ""
-            if not name:
-                continue
-            sub_parts = [p for p in [city if city.lower() != name.lower() else "", state, postcode] if p]
-            out.append({
-                "label": name,
-                "sublabel": ", ".join(sub_parts) or "India",
-                "city": city,
-                "place_id": "",
-                "lat": round(lat, 5),
-                "lng": round(lng, 5),
-            })
-        return out
-    except Exception as e:
-        print("Photon suggest warning:", e)
         return []
 
 def _geocode_any_indian_place_sync(query: str):
@@ -331,14 +365,14 @@ def _geocode_any_indian_place_sync(query: str):
         if resolved:
             return {"lat": resolved["lat"], "lng": resolved["lng"], "city": resolved["city"]}
 
-    ph = _photon_location_search_sync(q)
-    if ph:
-        return {"lat": ph[0]["lat"], "lng": ph[0]["lng"], "city": ph[0]["city"]}
+    arc = _arcgis_resolve_sync(q)
+    if arc:
+        return {"lat": arc["lat"], "lng": arc["lng"], "city": arc["city"]}
 
     try:
         encoded = urllib.parse.quote(q)
         nom_url = f"https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&addressdetails=1&limit=2&q={encoded}"
-        data = _http_get_json(nom_url, timeout=3)
+        data = _http_get_json(nom_url, timeout=4)
         if data:
             addr = data[0].get("address", {})
             city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or addr.get("county") or q)
@@ -353,33 +387,25 @@ def _search_indian_locations_sync(query: str):
     if len(q) < 2:
         return SERVICEABLE_HUBS[:6]
 
-    ql = q.lower()
     results = []
     seen = set()
 
     def add_item(item):
-        key = f"{item['label'].lower()}|{(item.get('sublabel') or '')[:22].lower()}"
+        key = f"{item['label'].lower()}|{(item.get('sublabel') or '')[:28].lower()}"
         if key not in seen:
             seen.add(key)
             results.append(item)
 
-    # 1. Instant local hub match
-    for hub in SERVICEABLE_HUBS:
-        haystack = f"{hub['label']} {hub['sublabel']} {hub['city']} {hub['pin']} {hub['kw']}".lower()
-        if ql in haystack:
-            add_item(hub)
-
-    # 2. Parallel Swiggy + Zomato + Photon search (fast ~1.5s total)
     with ThreadPoolExecutor(max_workers=3) as pool:
         f_sw = pool.submit(_swiggy_place_autocomplete_sync, q)
+        f_arc = pool.submit(_arcgis_india_suggest_sync, q)
         f_zm = pool.submit(_zomato_location_search_sync, q)
-        f_ph = pool.submit(_photon_location_search_sync, q)
 
         for it in f_sw.result():
             add_item(it)
-        for it in f_zm.result():
+        for it in f_arc.result():
             add_item(it)
-        for it in f_ph.result():
+        for it in f_zm.result():
             add_item(it)
 
     return results[:8]
@@ -466,11 +492,20 @@ async def suggest_location(q: str = Query("", max_length=100)):
     return {"suggestions": items}
 
 @app.get("/api/resolve-place")
-async def resolve_place(place_id: str = Query(..., max_length=200)):
-    info = await asyncio.to_thread(_swiggy_resolve_place_id_sync, place_id)
-    if not info:
-        raise HTTPException(status_code=404, detail="Could not resolve place coordinates.")
-    return info
+async def resolve_place(
+    place_id: str = Query("", max_length=200),
+    text: str = Query("", max_length=200),
+    magic_key: str = Query("", max_length=300),
+):
+    if place_id:
+        info = await asyncio.to_thread(_swiggy_resolve_place_id_sync, place_id)
+        if info:
+            return info
+    if text:
+        info = await asyncio.to_thread(_arcgis_resolve_sync, text, magic_key)
+        if info:
+            return info
+    raise HTTPException(status_code=404, detail="Could not resolve place coordinates.")
 
 @app.get("/api/reverse-geocode")
 async def reverse_geocode(lat: float, lng: float):
