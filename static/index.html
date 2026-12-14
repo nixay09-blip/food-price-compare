@@ -81,7 +81,7 @@
                 <div class="field ac-wrap">
                     <label for="locationInput">Delivery Area</label>
                     <div class="city-wrap">
-                        <input type="text" id="locationInput" placeholder="Any Indian area, city, or pincode" autocomplete="off" required>
+                        <input type="text" id="locationInput" placeholder="College, area, city, or pincode" autocomplete="off" required>
                         <button type="button" id="gpsBtn" class="gps-btn" title="Detect current delivery area" aria-label="Detect current location">
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
@@ -353,14 +353,14 @@
                             </span>
                             <span class="ac-text">
                                 <span class="ac-main">Detect current location</span>
-                                <span class="ac-sub">Use GPS for exact nearby outlets</span>
+                                <span class="ac-sub">Use GPS for exact nearest outlets</span>
                             </span>
                         </button>
                     `;
                 }
 
                 if (loadingState) {
-                    html += `<div class="ac-loading">Searching all Indian areas &amp; pincodes...</div>`;
+                    html += `<div class="ac-loading">Searching Swiggy &amp; Zomato addresses...</div>`;
                 } else if (items.length) {
                     html += items.map((item, idx) => {
                         const main = isLocation ? item.label : item.name;
@@ -379,7 +379,7 @@
                         `;
                     }).join("");
                 } else if (isLocation) {
-                    html += `<div class="ac-loading">No match yet — type full area name or 6-digit pincode.</div>`;
+                    html += `<div class="ac-loading">No match yet — type college, area, or 6-digit pincode.</div>`;
                 } else {
                     menu.classList.add("hidden");
                     return;
@@ -473,7 +473,32 @@
             menu: els.locationDropdown,
             endpoint: "/api/suggest/location",
             isLocation: true,
-            onSelect: (loc) => {
+            onSelect: async (loc) => {
+                // If selected from Swiggy Place Autocomplete, resolve exact lat/lng + city immediately
+                if (loc.place_id && (loc.lat === null || loc.lat === undefined)) {
+                    els.city.value = loc.label;
+                    showToast("Locking exact coordinates...");
+                    try {
+                        const res = await fetch(`${API_BASE}/api/resolve-place?place_id=${encodeURIComponent(loc.place_id)}`);
+                        if (res.ok) {
+                            const resolved = await res.json();
+                            const displayText = resolved.city && resolved.label.toLowerCase() !== resolved.city.toLowerCase()
+                                ? `${resolved.label}, ${resolved.city}`
+                                : resolved.label;
+                            els.city.value = displayText;
+                            state.selectedLoc = {
+                                label: displayText,
+                                city: resolved.city || resolved.label,
+                                lat: resolved.lat,
+                                lng: resolved.lng
+                            };
+                            els.gpsBtn.classList.add("active");
+                            showToast(`Exact address locked: ${displayText} 📍`);
+                            return;
+                        }
+                    } catch {}
+                }
+
                 const displayText = loc.city && loc.label.toLowerCase() !== loc.city.toLowerCase()
                     ? `${loc.label}, ${loc.city}`
                     : loc.label;
@@ -481,11 +506,11 @@
                 state.selectedLoc = {
                     label: displayText,
                     city: loc.city || loc.label,
-                    lat: loc.lat,
-                    lng: loc.lng
+                    lat: loc.lat ?? null,
+                    lng: loc.lng ?? null
                 };
-                els.gpsBtn.classList.add("active");
-                showToast(`Delivery area set to ${displayText}.`);
+                els.gpsBtn.classList.toggle("active", Boolean(loc.lat));
+                showToast(`Delivery area set to ${displayText} 📍`);
             }
         });
 
@@ -511,7 +536,7 @@
                             lng: loc.lng
                         };
                         els.gpsBtn.classList.add("active");
-                        showToast(`Location locked: ${displayText}.`);
+                        showToast(`Location locked: ${displayText} 📍`);
                     } catch {
                         els.city.value = "Current Location";
                         state.selectedLoc = { label: "Current Location", city: "Current Location", lat, lng };
@@ -521,7 +546,7 @@
                 },
                 () => {
                     els.gpsBtn.classList.remove("active");
-                    showToast("Location permission denied. Type your area or pincode.");
+                    showToast("Location permission denied. Type your college, area, or pincode.");
                 }
             );
         }
@@ -719,7 +744,7 @@
                     swiggyPrice: swiggyPrice || item.base_price,
                     zomatoPrice: zomatoPrice || item.base_price,
                     swiggyUrl: swiggyUrl || `https://www.swiggy.com/search?query=${encodeURIComponent(item.restaurant + " " + item.dish_name)}`,
-                    zomatoUrl: zomatoUrl || "https://www.zomato.com/"
+                    zomatoUrl: zomatoUrl || "https://www.zomato.com"
                 });
             }
 
@@ -819,7 +844,7 @@
                         ${bills.swiggy.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${bills.swiggy.coupon}</span></div>` : ''}
                     </div>
                     ${renderCouponChips("Swiggy")}
-                    <a href="${buildSmartHref('Swiggy', state.cart[0]?.swiggyUrl || 'https://www.swiggy.com/')}" target="_blank" rel="noopener" class="${swiggyWins ? 'cta-btn' : 'secondary-btn'}">Order on Swiggy</a>
+                    <a href="${buildSmartHref('Swiggy', state.cart[0]?.swiggyUrl || 'https://www.swiggy.com')}" target="_blank" rel="noopener" class="${swiggyWins ? 'cta-btn' : 'secondary-btn'}">Order on Swiggy</a>
                 </div>
                 <div class="battle-card ${!swiggyWins ? 'winner-battle' : ''}">
                     <div class="battle-head"><span class="app-label"><span class="dot dot-zomato"></span>Zomato Cart</span>${!swiggyWins ? '<span class="win-tag">Lowest</span>' : ''}</div>
@@ -832,7 +857,7 @@
                         ${bills.zomato.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${bills.zomato.coupon}</span></div>` : ''}
                     </div>
                     ${renderCouponChips("Zomato")}
-                    <a href="${buildSmartHref('Zomato', state.cart[0]?.zomatoUrl || 'https://www.zomato.com/')}" target="_blank" rel="noopener" class="${!swiggyWins ? 'cta-btn' : 'secondary-btn'}">Order on Zomato</a>
+                    <a href="${buildSmartHref('Zomato', state.cart[0]?.zomatoUrl || 'https://www.zomato.com')}" target="_blank" rel="noopener" class="${!swiggyWins ? 'cta-btn' : 'secondary-btn'}">Order on Zomato</a>
                 </div>
             `;
         }
@@ -862,8 +887,8 @@
             els.loading.classList.remove("hidden");
 
             const steps = [
-                `Checking Swiggy coverage in ${rawArea}...`,
-                `Checking Zomato availability in ${city}...`,
+                `Finding nearest Swiggy outlets to ${rawArea}...`,
+                `Finding nearest Zomato outlets to ${rawArea}...`,
                 "Calculating final bill breakdown..."
             ];
             let idx = 0;
@@ -1028,6 +1053,7 @@
                             <div class="battle-head"><span class="app-label"><span class="dot ${dotClass}"></span>${item.app}</span>${isWinner ? '<span class="win-tag">Lowest</span>' : ''}</div>
                             <div class="battle-price">₹${Math.round(item.calc_final)}</div>
                             <div class="battle-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(item.dish_name)}</div>
+                            <div class="other-meta" style="margin-bottom:8px;">${escapeHtml(item.restaurant)}</div>
                             <div class="receipt">
                                 <div><span>Item (${state.qty}x)</span><span>₹${item.item_subtotal}</span></div>
                                 <div><span>Delivery</span><span>${item.active_delivery === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + item.del_note + '</small>' : '₹' + item.active_delivery}</span></div>
@@ -1048,7 +1074,7 @@
 
                 els.primarySection.innerHTML = `
                     <div class="battle-header">
-                        <h2>${escapeHtml(availableOpts[0]?.restaurant || data.brand)}</h2>
+                        <h2>${escapeHtml(data.brand.toUpperCase())}</h2>
                         <p>${escapeHtml(data.dish)} &middot; ${escapeHtml(data.area || data.location)}</p>
                         ${savingsBanner}
                     </div>
