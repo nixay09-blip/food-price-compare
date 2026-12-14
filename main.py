@@ -34,7 +34,6 @@ CACHE = {}
 CACHE_TTL = 300
 SCRAPE_LOCK = asyncio.Lock()
 
-# Persistent warmed Chrome-TLS session for Swiggy Place Autocomplete
 SWIGGY_SESSION = curl_requests.Session(impersonate="chrome")
 SWIGGY_WARMED = False
 
@@ -95,7 +94,7 @@ POPULAR_DISHES = [
 POPULAR_BRANDS = [
     {"name": "Burger King", "tag": "Burgers", "aliases": ["bk", "burgerking"], "direct_url": "https://www.burgerking.in/"},
     {"name": "McDonald's", "tag": "Burgers", "aliases": ["mcd", "mcdonalds", "mcdelivery"], "direct_url": "https://www.mcdelivery.co.in/"},
-    {"name": "Domino's Pizza", "tag": "Pizza", "aliases": ["dominos", "domino"], "direct_url": "https://www.dominos.co.in/"},
+    {"name": "Domino's Pizza", "tag": "Pizza", "aliases": ["dominos", "domino"], "direct_url": "https://pizzaonline.dominos.co.in/"},
     {"name": "Pizza Hut", "tag": "Pizza", "aliases": ["pizzahut"], "direct_url": "https://www.pizzahut.co.in/"},
     {"name": "KFC", "tag": "Burgers & Chicken", "aliases": ["kfc"], "direct_url": "https://online.kfc.co.in/"},
     {"name": "Subway", "tag": "Subs & Salads", "aliases": ["subway"], "direct_url": ""},
@@ -146,6 +145,24 @@ def _clean_admin_name(text: str) -> str:
     t = re.sub(r"\b(City District|Suburban District|District|Taluka|Tehsil|Division)\b", "", text or "", flags=re.I)
     return re.sub(r"\s+", " ", t).strip(" ,")
 
+def _canonical_aggregator_city(city: str, lat: Optional[float] = None, lng: Optional[float] = None) -> str:
+    """Maps Mumbai suburbs (Andheri, Bandra, Juhu, Borivali) -> Mumbai so Zomato URLs resolve properly."""
+    if lat is not None and lng is not None:
+        if 18.88 <= lat <= 19.31 and 72.77 <= lng <= 73.03:
+            return "Mumbai"
+        if 28.40 <= lat <= 28.88 and 76.84 <= lng <= 77.55:
+            return "Delhi"
+    c_low = (city or "").lower().strip()
+    mumbai_suburbs = {
+        "andheri", "bandra", "juhu", "vile parle", "santacruz", "khar",
+        "borivali", "kandivali", "malad", "goregaon", "jogeshwari", "dahisar",
+        "dadar", "matunga", "sion", "kurla", "ghatkopar", "powai", "chembur",
+        "mulund", "bhandup", "worli", "parel", "lower parel", "colaba", "fort", "girgaon"
+    }
+    if any(sub in c_low for sub in mumbai_suburbs):
+        return "Mumbai"
+    return _clean_admin_name(city)
+
 def _http_get_json(url: str, timeout: int = 4):
     req = urllib.request.Request(
         url,
@@ -157,7 +174,7 @@ def _http_get_json(url: str, timeout: int = 4):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
-# ---------- SWIGGY + ZOMATO + ARCGIS INDIA POI AUTOCOMPLETE ----------
+# ---------- SWIGGY (GOOGLE PLACES) + ARCGIS + ZOMATO AUTOCOMPLETE ----------
 def _swiggy_place_autocomplete_sync(query: str):
     try:
         sess = _get_swiggy_session()
@@ -234,21 +251,22 @@ def _swiggy_resolve_place_id_sync(place_id: str):
             elif "administrative_area_level_2" in types and not city:
                 city = _clean_admin_name(comp.get("long_name", ""))
 
+        lat_f, lng_f = round(float(lat), 5), round(float(lng), 5)
+        canonical_city = _canonical_aggregator_city(city or sublocality, lat_f, lng_f)
         formatted = first.get("formatted_address") or ""
         area_name = sublocality or formatted.split(",")[0].strip()
         return {
-            "label": area_name or city,
+            "label": area_name or canonical_city,
             "sublabel": formatted,
-            "city": city or area_name,
-            "lat": round(float(lat), 5),
-            "lng": round(float(lng), 5),
+            "city": canonical_city,
+            "lat": lat_f,
+            "lng": lng_f,
         }
     except Exception as e:
         print("Swiggy resolve place error:", e)
         return None
 
 def _arcgis_india_suggest_sync(query: str):
-    """Google-like Indian POI/college/building/area autocomplete via ArcGIS World Geocoder."""
     try:
         url = (
             "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/suggest"
@@ -264,10 +282,11 @@ def _arcgis_india_suggest_sync(query: str):
             parts = [p.strip() for p in full_text.split(",") if p.strip() and p.strip().upper() != "IND"]
             main = parts[0] if parts else full_text
             sub = ", ".join(parts[1:]) if len(parts) > 1 else "India"
+            raw_city = parts[-2] if len(parts) >= 2 else main
             out.append({
                 "label": main,
                 "sublabel": sub,
-                "city": parts[-2] if len(parts) >= 2 else main,
+                "city": _canonical_aggregator_city(raw_city),
                 "place_id": "",
                 "magic_key": magic_key,
                 "full_text": full_text,
@@ -296,15 +315,17 @@ def _arcgis_resolve_sync(text: str, magic_key: str = ""):
         lat, lng = loc.get("y"), loc.get("x")
         if lat is None or lng is None:
             return None
-        city = _clean_admin_name(attrs.get("City") or text.split(",")[0])
+        lat_f, lng_f = round(float(lat), 5), round(float(lng), 5)
+        raw_city = _clean_admin_name(attrs.get("City") or text.split(",")[0])
+        canonical_city = _canonical_aggregator_city(raw_city, lat_f, lng_f)
         place_name = (attrs.get("PlaceName") or text.split(",")[0]).strip()
         place_addr = (attrs.get("Place_addr") or best.get("address") or text).strip()
         return {
             "label": place_name,
             "sublabel": place_addr,
-            "city": city or place_name,
-            "lat": round(float(lat), 5),
-            "lng": round(float(lng), 5),
+            "city": canonical_city,
+            "lat": lat_f,
+            "lng": lng_f,
         }
     except Exception as e:
         print("ArcGIS resolve warning:", e)
@@ -334,14 +355,16 @@ def _zomato_location_search_sync(query: str):
             lng = s.get("longitude") or s.get("lng")
             if not title:
                 continue
+            lat_f = round(float(lat), 5) if lat else None
+            lng_f = round(float(lng), 5) if lng else None
             out.append({
                 "label": title.split(",")[0].strip(),
                 "sublabel": title if "," in title else (city or "India"),
-                "city": city or title.split(",")[0].strip(),
+                "city": _canonical_aggregator_city(city or title.split(",")[0].strip(), lat_f, lng_f),
                 "place_id": "",
                 "magic_key": "",
-                "lat": round(float(lat), 5) if lat else None,
-                "lng": round(float(lng), 5) if lng else None,
+                "lat": lat_f,
+                "lng": lng_f,
                 "source": "zomato",
             })
         return out
@@ -375,8 +398,9 @@ def _geocode_any_indian_place_sync(query: str):
         data = _http_get_json(nom_url, timeout=4)
         if data:
             addr = data[0].get("address", {})
-            city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or addr.get("county") or q)
-            return {"lat": round(float(data[0]["lat"]), 5), "lng": round(float(data[0]["lon"]), 5), "city": city}
+            lat_f, lng_f = round(float(data[0]["lat"]), 5), round(float(data[0]["lon"]), 5)
+            raw_city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or addr.get("county") or q)
+            return {"lat": lat_f, "lng": lng_f, "city": _canonical_aggregator_city(raw_city, lat_f, lng_f)}
     except Exception as e:
         print("Geocode Nominatim error:", e)
 
@@ -418,12 +442,13 @@ def _reverse_geocode_sync(lat: float, lng: float):
         area = _clean_admin_name(
             addr.get("suburb") or addr.get("neighbourhood") or addr.get("village") or addr.get("town") or addr.get("city") or "Current Area"
         )
-        city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or area)
+        raw_city = _clean_admin_name(addr.get("city") or addr.get("town") or addr.get("state_district") or area)
+        canonical_city = _canonical_aggregator_city(raw_city, lat, lng)
         state = _clean_admin_name(addr.get("state") or "")
         return {
             "label": area,
-            "sublabel": ", ".join([p for p in [city, state] if p and p.lower() != area.lower()]) or "India",
-            "city": city,
+            "sublabel": ", ".join([p for p in [canonical_city, state] if p and p.lower() != area.lower()]) or "India",
+            "city": canonical_city,
             "lat": round(lat, 5),
             "lng": round(lng, 5),
         }
@@ -453,7 +478,7 @@ def get_direct_options(dish: str, brand: str, location: str):
                 break
 
     if "pizza" in d_low:
-        add_opt("Domino's Pizza Official", "Direct store delivery & official menu prices", "https://www.dominos.co.in/")
+        add_opt("Domino's Pizza Official", "Direct store delivery & official menu prices", "https://pizzaonline.dominos.co.in/")
         if is_metro:
             add_opt("EatClub (MOJO Pizza)", "Flat member discounts", "https://eatclub.in/")
     elif "burger" in d_low or "tikki" in d_low or "whopper" in d_low:
@@ -546,22 +571,22 @@ async def suggest_brand(q: str = Query("", max_length=80)):
 async def compare_prices(request: SearchRequest):
     dish = request.dish.strip()
     brand = request.brand.strip()
-    location = _clean_admin_name(request.location.strip())
+    location = _canonical_aggregator_city(request.location.strip(), request.lat, request.lng)
     area = _clean_admin_name(request.area.strip()) or location
 
     if not dish or not location:
         raise HTTPException(status_code=400, detail="Dish and delivery area are required.")
 
     use_lat, use_lng = request.lat, request.lng
-    if use_lat is None or use_lng is None or location.lower() == area.lower():
+    if use_lat is None or use_lng is None:
         geo = await asyncio.to_thread(_geocode_any_indian_place_sync, area)
         if geo:
-            if use_lat is None or use_lng is None:
-                use_lat = geo["lat"]
-                use_lng = geo["lng"]
+            use_lat = geo["lat"]
+            use_lng = geo["lng"]
             if geo.get("city"):
                 location = geo["city"]
 
+    location = _canonical_aggregator_city(location, use_lat, use_lng)
     direct_options = get_direct_options(dish, brand, location)
 
     if use_lat is None or use_lng is None:
