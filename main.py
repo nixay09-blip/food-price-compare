@@ -35,6 +35,8 @@ CACHE = {}
 CACHE_TTL = 300
 SCRAPE_LOCK = asyncio.Lock()
 
+GOOGLE_MAPS_API_KEY = os.environ.get("GOOGLE_MAPS_API_KEY", "").strip()
+
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -43,19 +45,6 @@ BROWSER_UA = (
 
 SWIGGY_HOME = "https://www.swiggy.com/"
 ZOMATO_HOME = "https://www.zomato.com/"
-
-SWIGGY_SESSION = curl_requests.Session(impersonate="chrome")
-SWIGGY_WARMED = False
-
-def _get_swiggy_session():
-    global SWIGGY_WARMED
-    if not SWIGGY_WARMED:
-        try:
-            SWIGGY_SESSION.get(SWIGGY_HOME, timeout=4)
-            SWIGGY_WARMED = True
-        except Exception as e:
-            print("Swiggy session warm warning:", e)
-    return SWIGGY_SESSION
 
 POPULAR_DISHES = [
     {"name": "Crispy Veg Burger", "tag": "Burger"},
@@ -190,97 +179,107 @@ def _http_get_json(url: str, timeout: int = 4, extra_headers: dict = None):
                 pass
         return json.loads(raw.decode("utf-8", errors="ignore"))
 
-# ---------- SWIGGY (GOOGLE PLACES) + ZOMATO + ARCGIS AUTOCOMPLETE ----------
-def _swiggy_fetch_json(url: str):
-    headers = {
-        "Accept": "application/json, text/plain, */*",
-        "Referer": SWIGGY_HOME,
-        "Origin": "https://www.swiggy.com",
-        "__fetch_req__": "true",
-    }
-    try:
-        sess = _get_swiggy_session()
-        r = sess.get(url, headers=headers, timeout=4)
-        if r.status_code == 200 and r.text.strip().startswith("{"):
-            return r.json()
-        print(f"Swiggy curl status {r.status_code} for {url[:65]}")
-    except Exception as e:
-        print("Swiggy curl warning:", e)
-
-    # Fallback via urllib (same client that works cleanly on Render for Swiggy search)
-    try:
-        return _http_get_json(url, timeout=4, extra_headers=headers)
-    except Exception as e:
-        print("Swiggy urllib fallback warning:", e)
-        return None
-
-def _swiggy_place_autocomplete_sync(query: str):
-    url = f"https://www.swiggy.com/dapi/misc/place-autocomplete?input={urllib.parse.quote(query)}&types="
-    data = _swiggy_fetch_json(url)
-    if not isinstance(data, dict):
+# ---------- GOOGLE PLACES API (NEW) - EXACT COMPARIFY-STYLE SEARCH ----------
+def _google_places_autocomplete_sync(query: str):
+    if not GOOGLE_MAPS_API_KEY:
         return []
-    out = []
-    for p in data.get("data") or []:
-        sf = p.get("structured_formatting") or {}
-        main_text = sf.get("main_text") or (p.get("description") or "").split(",")[0]
-        sec_text = sf.get("secondary_text") or p.get("description") or ""
-        place_id = p.get("place_id") or ""
-        if not main_text or not place_id:
-            continue
-        out.append({
-            "label": main_text.strip(),
-            "sublabel": sec_text.strip(),
-            "city": "",
-            "place_id": place_id,
-            "magic_key": "",
-            "lat": None,
-            "lng": None,
-            "source": "swiggy",
-        })
-    return out[:6]
+    try:
+        url = "https://places.googleapis.com/v1/places:autocomplete"
+        payload = json.dumps({
+            "input": query,
+            "includedRegionCodes": ["in"],
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-Goog-Api-Key": GOOGLE_MAPS_API_KEY,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
 
-def _swiggy_resolve_place_id_sync(place_id: str):
-    url = f"https://www.swiggy.com/dapi/misc/address-recommend?place_id={urllib.parse.quote(place_id)}"
-    data = _swiggy_fetch_json(url)
-    if not isinstance(data, dict):
+        out = []
+        for s in data.get("suggestions") or []:
+            pred = s.get("placePrediction") or {}
+            place_id = pred.get("placeId") or ""
+            sf = pred.get("structuredFormat") or {}
+            main_text = (sf.get("mainText") or {}).get("text") or (pred.get("text") or {}).get("text", "").split(",")[0]
+            sec_text = (sf.get("secondaryText") or {}).get("text") or ""
+            if not main_text or not place_id:
+                continue
+            out.append({
+                "label": main_text.strip(),
+                "sublabel": sec_text.strip() or "India",
+                "city": "",
+                "place_id": place_id,
+                "magic_key": "",
+                "lat": None,
+                "lng": None,
+                "source": "google",
+            })
+        return out[:6]
+    except Exception as e:
+        print("Google Places Autocomplete warning:", e)
+        return []
+
+def _google_place_details_sync(place_id: str):
+    if not GOOGLE_MAPS_API_KEY or not place_id:
         return None
-    items = data.get("data") or []
-    if not items:
+    try:
+        url = f"https://places.googleapis.com/v1/places/{urllib.parse.quote(place_id)}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "X-Goog-Api-Key": GOOGLE_MAPS_API_KEY,
+                "X-Goog-FieldMask": "id,displayName,formattedAddress,location,addressComponents",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+
+        loc = data.get("location") or {}
+        lat, lng = loc.get("latitude"), loc.get("longitude")
+        if lat is None or lng is None:
+            return None
+
+        city = ""
+        sublocality = ""
+        for comp in data.get("addressComponents") or []:
+            types = comp.get("types") or []
+            long_txt = _clean_admin_name(comp.get("longText") or "")
+            if "locality" in types and not city:
+                city = long_txt
+            elif ("sublocality_level_1" in types or "sublocality" in types) and not sublocality:
+                sublocality = long_txt
+            elif "administrative_area_level_2" in types and not city:
+                city = long_txt
+
+        lat_f, lng_f = round(float(lat), 5), round(float(lng), 5)
+        canonical_city = _canonical_aggregator_city(city or sublocality, lat_f, lng_f)
+        display_name = ((data.get("displayName") or {}).get("text") or "").strip()
+        formatted = (data.get("formattedAddress") or "").strip()
+        label = display_name or sublocality or formatted.split(",")[0].strip()
+
+        return {
+            "label": label,
+            "sublabel": formatted,
+            "city": canonical_city,
+            "lat": lat_f,
+            "lng": lng_f,
+        }
+    except Exception as e:
+        print("Google Place Details warning:", e)
         return None
-    first = items[0]
-    loc = (first.get("geometry") or {}).get("location") or {}
-    lat, lng = loc.get("lat"), loc.get("lng")
-    if lat is None or lng is None:
-        return None
 
-    city = ""
-    sublocality = ""
-    for comp in first.get("address_components") or []:
-        types = comp.get("types") or []
-        if "locality" in types and not city:
-            city = _clean_admin_name(comp.get("long_name", ""))
-        elif ("sublocality_level_1" in types or "sublocality" in types) and not sublocality:
-            sublocality = _clean_admin_name(comp.get("long_name", ""))
-        elif "administrative_area_level_2" in types and not city:
-            city = _clean_admin_name(comp.get("long_name", ""))
-
-    lat_f, lng_f = round(float(lat), 5), round(float(lng), 5)
-    canonical_city = _canonical_aggregator_city(city or sublocality, lat_f, lng_f)
-    formatted = first.get("formatted_address") or ""
-    area_name = sublocality or formatted.split(",")[0].strip()
-    return {
-        "label": area_name or canonical_city,
-        "sublabel": formatted,
-        "city": canonical_city,
-        "lat": lat_f,
-        "lng": lng_f,
-    }
-
+# ---------- FALLBACKS (ARCGIS + ZOMATO) ----------
 def _arcgis_india_suggest_sync(query: str):
     try:
         url = (
             "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/suggest"
-            f"?f=json&countryCode=IND&maxSuggestions=6&text={urllib.parse.quote(query)}"
+            f"?f=json&countryCode=IND&maxSuggestions=5&text={urllib.parse.quote(query)}"
         )
         data = _http_get_json(url, timeout=4)
         out = []
@@ -305,8 +304,7 @@ def _arcgis_india_suggest_sync(query: str):
                 "source": "arcgis",
             })
         return out
-    except Exception as e:
-        print("ArcGIS suggest warning:", e)
+    except Exception:
         return []
 
 def _arcgis_resolve_sync(text: str, magic_key: str = ""):
@@ -337,8 +335,7 @@ def _arcgis_resolve_sync(text: str, magic_key: str = ""):
             "lat": lat_f,
             "lng": lng_f,
         }
-    except Exception as e:
-        print("ArcGIS resolve warning:", e)
+    except Exception:
         return None
 
 def _zomato_location_search_sync(query: str):
@@ -358,7 +355,7 @@ def _zomato_location_search_sync(query: str):
             return []
         data = r.json()
         out = []
-        for s in (data.get("locationSuggestions") or data.get("suggestions") or [])[:5]:
+        for s in (data.get("locationSuggestions") or data.get("suggestions") or [])[:4]:
             title = (s.get("title") or s.get("name") or "").strip()
             city = _clean_admin_name(s.get("city_name") or "")
             lat = s.get("latitude") or s.get("lat")
@@ -378,8 +375,7 @@ def _zomato_location_search_sync(query: str):
                 "source": "zomato",
             })
         return out
-    except Exception as e:
-        print("Zomato location search warning:", e)
+    except Exception:
         return []
 
 def _geocode_any_indian_place_sync(query: str):
@@ -392,9 +388,9 @@ def _geocode_any_indian_place_sync(query: str):
         if ql == hub["label"].lower() or ql == hub["city"].lower() or ql == hub["pin"]:
             return {"lat": hub["lat"], "lng": hub["lng"], "city": hub["city"]}
 
-    sw_places = _swiggy_place_autocomplete_sync(q)
-    if sw_places and sw_places[0].get("place_id"):
-        resolved = _swiggy_resolve_place_id_sync(sw_places[0]["place_id"])
+    g_places = _google_places_autocomplete_sync(q)
+    if g_places and g_places[0].get("place_id"):
+        resolved = _google_place_details_sync(g_places[0]["place_id"])
         if resolved:
             return {"lat": resolved["lat"], "lng": resolved["lng"], "city": resolved["city"]}
 
@@ -431,19 +427,19 @@ def _search_indian_locations_sync(query: str):
             results.append(item)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        f_sw = pool.submit(_swiggy_place_autocomplete_sync, q)
+        f_google = pool.submit(_google_places_autocomplete_sync, q)
         f_zm = pool.submit(_zomato_location_search_sync, q)
         f_arc = pool.submit(_arcgis_india_suggest_sync, q)
 
-        sw_items = f_sw.result()
+        g_items = f_google.result()
         zm_items = f_zm.result()
         arc_items = f_arc.result()
 
-        for it in sw_items:
+        for it in g_items:
             add_item(it)
-        for it in zm_items:
-            add_item(it)
-        # Only mix ArcGIS fallback if Swiggy & Zomato returned fewer than 3 matches
+        if len(results) < 5:
+            for it in zm_items:
+                add_item(it)
         if len(results) < 3:
             for it in arc_items:
                 add_item(it)
@@ -525,7 +521,7 @@ async def home():
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "cache_entries": len(CACHE)}
+    return {"status": "ok", "google_places": bool(GOOGLE_MAPS_API_KEY), "cache_entries": len(CACHE)}
 
 @app.get("/api/suggest/location")
 async def suggest_location(q: str = Query("", max_length=100)):
@@ -539,7 +535,7 @@ async def resolve_place(
     magic_key: str = Query("", max_length=300),
 ):
     if place_id:
-        info = await asyncio.to_thread(_swiggy_resolve_place_id_sync, place_id)
+        info = await asyncio.to_thread(_google_place_details_sync, place_id)
         if info:
             return info
     if text:
