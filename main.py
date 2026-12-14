@@ -43,7 +43,6 @@ BROWSER_UA = (
     "Chrome/131.0.0.0 Safari/537.36"
 )
 
-# Compact starter defaults only for empty-input dropdown (live API handles all typed searches)
 STARTER_DISHES = [
     {"name": "Margherita Pizza", "tag": "Pizza"},
     {"name": "Crispy Veg Burger", "tag": "Burger"},
@@ -78,6 +77,14 @@ QUICK_HUBS = [
     {"label": "Vesu", "sublabel": "Surat, Gujarat · 395007", "city": "Surat", "lat": 21.1418, "lng": 72.7709},
     {"label": "Palghar West", "sublabel": "Palghar, Maharashtra · 401404", "city": "Palghar", "lat": 19.6967, "lng": 72.7699},
 ]
+
+# Cities where quick-commerce (Zepto Cafe) & cloud kitchens (EatClub) actually operate
+METRO_QUICK_CITIES = {
+    "mumbai", "thane", "navi mumbai", "pune", "delhi", "new delhi",
+    "gurugram", "gurgaon", "noida", "ghaziabad", "faridabad",
+    "bengaluru", "bangalore", "hyderabad", "chennai", "kolkata",
+    "ahmedabad", "surat", "jaipur", "chandigarh", "indore", "lucknow",
+}
 
 
 class SearchRequest(BaseModel):
@@ -155,7 +162,7 @@ def _swiggy_live_suggest_sync(query: str, kind: str = "dish", lat: float = 19.07
         return []
 
 
-# ---------- GOOGLE PLACES API (NEW) - PRESERVES EXACT SUBLOCALITY ----------
+# ---------- GOOGLE PLACES API (NEW) - ACCURATE CITY + SUBLOCALITY ----------
 def _google_places_autocomplete_sync(query: str):
     if not GOOGLE_MAPS_API_KEY:
         return []
@@ -222,31 +229,36 @@ def _google_place_details_sync(place_id: str):
         if lat is None or lng is None:
             return None
 
-        city = ""
+        locality = ""
+        admin_l3 = ""
+        admin_l2 = ""
         sublocality = ""
         neighborhood = ""
+
         for comp in data.get("addressComponents") or []:
             types = comp.get("types") or []
             long_txt = _clean_admin_name(comp.get("longText") or "")
             if not long_txt:
                 continue
-            if "locality" in types and not city:
-                city = long_txt
+            if "locality" in types and not locality:
+                locality = long_txt
+            elif "administrative_area_level_3" in types and not admin_l3:
+                admin_l3 = long_txt
+            elif "administrative_area_level_2" in types and not admin_l2:
+                admin_l2 = long_txt
             elif "sublocality_level_1" in types and not sublocality:
                 sublocality = long_txt
             elif "sublocality" in types and not sublocality:
                 sublocality = long_txt
             elif ("sublocality_level_2" in types or "neighborhood" in types) and not neighborhood:
                 neighborhood = long_txt
-            elif "administrative_area_level_2" in types and not city:
-                city = long_txt
 
         lat_f, lng_f = round(float(lat), 5), round(float(lng), 5)
-        final_city = city or sublocality or neighborhood
+        # Always prefer true city/town (locality -> taluka -> district), never a housing society
+        final_city = locality or admin_l3 or admin_l2 or sublocality
         display_name = ((data.get("displayName") or {}).get("text") or "").strip()
         formatted = (data.get("formattedAddress") or "").strip()
 
-        # Keep true sublocality with road/building name (e.g. "Main Carter Road, Borivali East")
         primary = display_name or sublocality or formatted.split(",")[0].strip()
         area_tag = sublocality or neighborhood
         if area_tag and area_tag.lower() not in primary.lower() and area_tag.lower() != (final_city or "").lower():
@@ -316,8 +328,8 @@ def _arcgis_resolve_sync(text: str, magic_key: str = ""):
         if lat is None or lng is None:
             return None
         lat_f, lng_f = round(float(lat), 5), round(float(lng), 5)
-        city = _clean_admin_name(attrs.get("City") or text.split(",")[0])
-        nbrhd = _clean_admin_name(attrs.get("Nbrhd") or attrs.get("District") or "")
+        city = _clean_admin_name(attrs.get("City") or attrs.get("District") or text.split(",")[0])
+        nbrhd = _clean_admin_name(attrs.get("Nbrhd") or "")
         place_name = (attrs.get("PlaceName") or text.split(",")[0]).strip()
         label = f"{place_name}, {nbrhd}" if nbrhd and nbrhd.lower() not in place_name.lower() and nbrhd.lower() != city.lower() else place_name
         place_addr = (attrs.get("Place_addr") or best.get("address") or text).strip()
@@ -456,11 +468,13 @@ def _reverse_geocode_sync(lat: float, lng: float):
         return {"label": "Current Location", "sublabel": "GPS Locked", "city": "", "lat": lat, "lng": lng}
 
 
-def get_direct_options(dish: str, brand: str):
+def get_direct_options(dish: str, brand: str, location: str = "", area: str = ""):
     options = []
     seen_urls = set()
     b_norm = _norm(brand)
     d_low = (dish or "").lower().strip()
+    loc_combined = f"{location} {area}".lower()
+    is_metro = any(re.search(rf"\b{re.escape(mc)}\b", loc_combined) for mc in METRO_QUICK_CITIES)
 
     def add_opt(name, note, url):
         if url and url not in seen_urls:
@@ -479,15 +493,18 @@ def get_direct_options(dish: str, brand: str):
 
     if "pizza" in d_low:
         add_opt("Domino's Pizza Official", "Direct store delivery & official menu prices", "https://www.dominos.co.in/")
-        add_opt("EatClub (MOJO Pizza)", "Flat member discounts", "https://eatclub.in/")
+        if is_metro:
+            add_opt("EatClub (MOJO Pizza)", "Flat member discounts", "https://eatclub.in/")
     elif "burger" in d_low or "tikki" in d_low or "whopper" in d_low:
-        add_opt("McDelivery Official", "Direct McDonald's menu", "https://www.mcdelivery.co.in/")
-        add_opt("Burger King Official", "Direct BK deals", "https://www.burgerking.in/")
+        if is_metro:
+            add_opt("McDelivery Official", "Direct McDonald's menu", "https://www.mcdelivery.co.in/")
+            add_opt("Burger King Official", "Direct BK deals", "https://www.burgerking.in/")
     elif "biryani" in d_low or "thali" in d_low or "paratha" in d_low:
-        add_opt("EatClub (BOX8)", "Direct cloud kitchen deals", "https://eatclub.in/")
-        add_opt("Behrouz Biryani Official", "Direct brand offers", "https://www.behrouzbiryani.com/")
+        if is_metro:
+            add_opt("EatClub (BOX8)", "Direct cloud kitchen deals", "https://eatclub.in/")
+            add_opt("Behrouz Biryani Official", "Direct brand offers", "https://www.behrouzbiryani.com/")
 
-    if any(w in d_low for w in ["burger", "coffee", "sandwich", "puff", "fries", "samosa", "momo", "shake", "cake", "pizza"]):
+    if is_metro and any(w in d_low for w in ["burger", "coffee", "sandwich", "puff", "fries", "samosa", "momo", "shake", "cake", "pizza"]):
         add_opt("Zepto Cafe", "10-min delivery check", f"https://www.zeptonow.com/search?query={urllib.parse.quote(dish)}")
 
     return options[:3]
@@ -621,7 +638,7 @@ async def compare_prices(request: SearchRequest):
             if geo.get("area") and geo["area"].lower() not in area.lower():
                 area = geo["area"]
 
-    direct_options = get_direct_options(dish, brand)
+    direct_options = get_direct_options(dish, brand, location, area)
 
     if use_lat is None or use_lng is None:
         return {
