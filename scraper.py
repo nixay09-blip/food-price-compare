@@ -13,7 +13,7 @@ from curl_cffi import requests as curl_requests
 
 from matcher import brands_are_same, canonical_brand_key, strip_locality_tag, AMBIGUOUS_BRAND_WORDS
 
-MAX_DELIVERY_KM = 6.0
+MAX_DELIVERY_KM = 8.0
 
 ZOMATO_CITY_IDS = {
     "ncr": 1, "delhi": 1, "kolkata": 2, "mumbai": 3, "bangalore": 4,
@@ -92,9 +92,9 @@ NON_AREA_TOKENS = {
     "town", "locality", "station", "railway", "chowk", "circle", "cross", "gate",
     "college", "university", "hospital", "garden", "park", "complex", "building",
     "chawl", "society", "residency", "heights", "hights", "square", "center",
-    "centre", "vihar", "pada", "india", "maharashtra", "gujarat", "karnataka",
-    "delhi", "tamil", "nadu", "telangana", "bengal", "pradesh", "rajasthan",
-    "kerala", "punjab", "haryana",
+    "centre", "vihar", "pada", "hill", "corner", "drive", "point", "india",
+    "maharashtra", "gujarat", "karnataka", "delhi", "tamil", "nadu",
+    "telangana", "bengal", "pradesh", "rajasthan", "kerala", "punjab", "haryana",
 }
 
 JOINABLE_SUFFIXES = {"gate", "baug", "bagh", "wadi", "puri", "nagar", "ganj", "chowk", "bazar", "bazaar"}
@@ -362,10 +362,15 @@ def _read_resp_text(resp) -> str:
 
 
 def _expand_area_text_to_slugs(text: str) -> list:
+    """Cleanly extracts Zomato locality slugs without polluting with road/building words."""
     cleaned = re.sub(r"\b\d{6}\b", "", (text or "").lower())
     cleaned = re.sub(r"[^a-z0-9\s-]", " ", cleaned)
     words = [w for w in cleaned.split() if w]
     if not words:
+        return []
+
+    # Skip obvious street/road/building segments like "Khotachi Wadi Road" or "Dahanu Railway Station"
+    if any(w in ("road", "marg", "lane", "street", "station", "railway", "college", "school", "university", "hospital", "mall") for w in words):
         return []
 
     out = []
@@ -388,9 +393,6 @@ def _expand_area_text_to_slugs(text: str) -> list:
         base_no_dir = " ".join(w for w in words if w not in ("east", "west", "north", "south"))
         if base_no_dir and base_no_dir != " ".join(words):
             push(base_no_dir.replace(" ", "-"))
-        for w in words:
-            if len(w) >= 4 and w not in NON_AREA_TOKENS:
-                push(w)
 
     return out
 
@@ -456,7 +458,6 @@ def _is_swiggy_rest_in_range(rest_info: dict, dist_km: float) -> bool:
         return True
     if dist_km > MAX_DELIVERY_KM and dist_km != 99.0:
         return False
-    # If outlet is just closed right now (e.g. morning), keep it so we can show its price with a Closed badge
     if not _swiggy_is_open(rest_info):
         return True
     if rest_info.get("unserviceable") is True:
@@ -763,7 +764,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
     return results, top_areas, top_cities
 
 
-# ---------------- 2. ZOMATO ALL-INDIA DYNAMIC ENGINE (NEAREST LOCALITY FIRST) ----------------
+# ---------------- 2. ZOMATO ALL-INDIA DYNAMIC ENGINE (USER AREA #1 PRIORITY) ----------------
 def _build_dynamic_locality_slugs(target_areas: list, live_areas: list, live_cities: list, area: str, location: str = "") -> list:
     slugs = []
 
@@ -777,15 +778,19 @@ def _build_dynamic_locality_slugs(target_areas: list, live_areas: list, live_cit
             if s not in slugs:
                 slugs.append(s)
 
+    # 1. Exact locality of the target brand from Swiggy (if found)
     for ta in (target_areas or []):
         push_many(ta)
 
-    for la in (live_areas or []):
-        push_many(la)
-
+    # 2. User's OWN delivery area (e.g. 'Girgaon' from 'Khotachi Wadi Road, Girgaon') — ALWAYS top priority!
     for seg in (area or "").split(","):
         push_many(seg)
 
+    # 3. Live nearby deliverable neighborhoods from Swiggy
+    for la in (live_areas or []):
+        push_many(la)
+
+    # 4. Tier-2/3 city locality fallbacks (e.g. 'dahanu-locality', 'dahanu')
     for lc in (live_cities or []):
         push_raw(f"{lc}-locality")
         push_raw(lc)
@@ -803,26 +808,29 @@ def _brand_slug_variants(brand: str) -> list:
     raw = re.sub(r"['’`]", "", (brand or "").lower())
     raw = re.sub(r"[^a-z0-9\s]", " ", raw).strip()
     s1 = re.sub(r"\s+", "-", raw)
-    variants = [s1] if s1 else []
 
+    # Exact canonical slugs for major chains so we don't waste probes on duplicates
+    if "domino" in s1:
+        return ["dominos-pizza"]
+    if "mcdonald" in s1 or s1 == "mcd":
+        return ["mcdonalds"]
+    if "burger-king" in s1 or s1 == "bk":
+        return ["burger-king"]
+    if "pizza-hut" in s1:
+        return ["pizza-hut"]
+    if "wow-momo" in s1:
+        return ["wow-momo"]
+    if "la-pinoz" in s1:
+        return ["la-pinoz-pizza"]
+    if "kfc" == s1:
+        return ["kfc"]
+
+    variants = [s1] if s1 else []
     no_suffix = re.sub(r"-(pizza|pizzas|burgers|burger|biryani|coffee|bakery|restaurant|restaurants|cafe|bar|kitchen)$", "", s1)
     if no_suffix and no_suffix != s1 and len(no_suffix) >= 4 and no_suffix.replace("-", " ") not in AMBIGUOUS_BRAND_WORDS:
         variants.append(no_suffix)
 
-    if "domino" in s1 and "dominos-pizza" not in variants:
-        variants.insert(0, "dominos-pizza")
-    if "mcdonald" in s1 and "mcdonalds" not in variants:
-        variants.insert(0, "mcdonalds")
-    if "burger-king" in s1 or s1 == "bk":
-        variants = ["burger-king"]
-    if "pizza-hut" in s1:
-        variants = ["pizza-hut"]
-    if "wow-momo" in s1:
-        variants = ["wow-momo"]
-    if "la-pinoz" in s1:
-        variants = ["la-pinoz-pizza", "la-pinoz"]
-
-    return variants
+    return variants[:2]
 
 
 def _parse_zomato_price(val) -> float:
@@ -1208,7 +1216,6 @@ def _fetch_zomato_sync(
             gps_dist = round(_haversine_km(lat, lng, outlet_dict["lat"], outlet_dict["lng"]), 2)
         is_far = 1 if (gps_dist != 99.0 and gps_dist > MAX_DELIVERY_KM) else 0
         has_suffix_num = 1 if re.search(r"-\d+-[a-z]", outlet_dict["url"]) else 0
-        # Give un-fetched local neighborhood slugs high priority so far outlets (6+ km) never crowd them out!
         eff_dist = gps_dist if gps_dist != 99.0 else (1.0 + loc_rank * 0.4 if loc_rank < 10 else 50.0)
         return (is_far, has_suffix_num, round(eff_dist, 1), loc_rank)
 
@@ -1238,7 +1245,7 @@ def _fetch_zomato_sync(
             "dist_km": dist_km,
         }
 
-    # Step 3: Target Brand Lookup (Strict <= 6 km + Nearest Locality First)
+    # Step 3: Target Brand Lookup (Open + Nearest GPS within 8 km)
     if brand:
         b_variants = _brand_slug_variants(brand)
         candidate_objs = []
@@ -1246,8 +1253,8 @@ def _fetch_zomato_sync(
 
         for suffix in ("", "-1", "-2"):
             for c_sl in city_slug_options[:2]:
-                for loc_s in locality_slugs[:6]:
-                    for bv in b_variants[:2]:
+                for loc_s in locality_slugs[:8]:
+                    for bv in b_variants:
                         u = f"https://www.zomato.com/{c_sl}/{bv}{suffix}-{loc_s}/order"
                         if u not in seen_c:
                             seen_c.add(u)
@@ -1326,7 +1333,7 @@ def _fetch_zomato_sync(
             valid_picks.sort(key=lambda p: p["rank"])
             items.append(valid_picks[0]["item"])
 
-    # Step 4: Other Local Zomato Restaurants (within 6 km)
+    # Step 4: Other Local Zomato Restaurants (within 8 km)
     if not is_exclusive and general_outlets:
         peer_list = [o for o in general_outlets if o.get("is_peer")]
         organic_list = [o for o in general_outlets if not o.get("is_peer")]
