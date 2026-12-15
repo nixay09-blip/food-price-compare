@@ -43,11 +43,12 @@
             font-size: 10px;
             font-weight: 700;
             text-transform: uppercase;
-            letter-spacing: 0.3px;
-            padding: 2px 6px;
+            letter-spacing: 0.35px;
+            padding: 2px 7px;
             border-radius: 999px;
             vertical-align: middle;
-            margin-left: 6px;
+            margin-left: 8px;
+            white-space: nowrap;
         }
         .status-pill.open {
             background: rgba(22, 163, 74, 0.12);
@@ -110,14 +111,14 @@
 
                 <div class="field ac-wrap">
                     <label for="brandInput">Brand (Optional)</label>
-                    <input type="text" id="brandInput" placeholder="e.g. Domino's Pizza" autocomplete="off">
+                    <input type="text" id="brandInput" placeholder="e.g. Domino's Pizza or BK" autocomplete="off">
                     <div id="brandDropdown" class="ac-menu hidden" role="listbox"></div>
                 </div>
 
                 <div class="field ac-wrap">
                     <label for="locationInput">Delivery Area</label>
                     <div class="city-wrap">
-                        <input type="text" id="locationInput" placeholder="College, building, area, or pincode" autocomplete="off" required>
+                        <input type="text" id="locationInput" placeholder="Area, landmark, BKC, CP, or pincode" autocomplete="off" required>
                         <button type="button" id="gpsBtn" class="gps-btn" title="Detect current delivery area" aria-label="Detect current location">
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
@@ -267,9 +268,9 @@
         };
 
         const LOCAL_QUICK_HUBS = [
+            { label: "Bandra Kurla Complex (BKC)", sublabel: "Mumbai, Maharashtra · 400051", city: "Mumbai", lat: 19.0653, lng: 72.8687 },
             { label: "CSMT (Fort)", sublabel: "Mumbai, Maharashtra · 400001", city: "Mumbai", lat: 18.9398, lng: 72.8355 },
-            { label: "Bandra West", sublabel: "Mumbai, Maharashtra · 400050", city: "Mumbai", lat: 19.0596, lng: 72.8295 },
-            { label: "Connaught Place", sublabel: "New Delhi, Delhi · 110001", city: "Delhi", lat: 28.6315, lng: 77.2167 },
+            { label: "Connaught Place (CP)", sublabel: "New Delhi, Delhi · 110001", city: "Delhi", lat: 28.6315, lng: 77.2167 },
             { label: "Koramangala", sublabel: "Bengaluru, Karnataka · 560034", city: "Bengaluru", lat: 12.9352, lng: 77.6245 },
             { label: "Vesu", sublabel: "Surat, Gujarat · 395007", city: "Surat", lat: 21.1418, lng: 72.7709 },
             { label: "Palghar West", sublabel: "Palghar, Maharashtra · 401404", city: "Palghar", lat: 19.6967, lng: 72.7699 }
@@ -377,8 +378,8 @@
         function renderStatusBadge(item) {
             const isOpen = item.is_open !== false;
             return isOpen
-                ? `<span class="status-pill open">Open</span>`
-                : `<span class="status-pill closed">Closed</span>`;
+                ? ` <span class="status-pill open">Open</span>`
+                : ` <span class="status-pill closed">Closed</span>`;
         }
 
         function formatDistTag(item) {
@@ -517,7 +518,7 @@
                 }
 
                 if (loadingState && !items.length) {
-                    html += `<div class="ac-loading">${isLocation ? "Searching colleges, buildings &amp; areas..." : "Finding nearby dishes &amp; local cafes..."}</div>`;
+                    html += `<div class="ac-loading">${isLocation ? "Searching areas, landmarks &amp; short forms..." : "Finding live dishes &amp; brands..."}</div>`;
                 } else if (items.length) {
                     html += items.map((item, idx) => {
                         const main = isLocation ? item.label : item.name;
@@ -536,7 +537,7 @@
                         `;
                     }).join("");
                 } else if (isLocation) {
-                    html += `<div class="ac-loading">No match yet — try full college, landmark, or 6-digit pincode.</div>`;
+                    html += `<div class="ac-loading">No match yet — try full landmark, area, or 6-digit pincode.</div>`;
                 } else {
                     menu.classList.add("hidden");
                     return;
@@ -584,6 +585,9 @@
                 try {
                     if (q.length >= 2 && !items.length) renderMenu(true);
                     const params = new URLSearchParams({ q });
+                    if (endpoint === "/api/suggest/dish" && els.brand.value.trim()) {
+                        params.set("brand", els.brand.value.trim());
+                    }
                     if (state.selectedLoc.lat !== null && state.selectedLoc.lng !== null) {
                         params.set("lat", state.selectedLoc.lat);
                         params.set("lng", state.selectedLoc.lng);
@@ -810,8 +814,8 @@
             els.dish.value = btn.dataset.dish || "";
             els.brand.value = btn.dataset.brand || "";
             if (!els.city.value.trim()) {
-                els.city.value = "CSMT (Fort), Mumbai";
-                state.selectedLoc = { label: "CSMT (Fort), Mumbai", city: "Mumbai", lat: 18.9398, lng: 72.8355 };
+                els.city.value = "Bandra Kurla Complex (BKC), Mumbai";
+                state.selectedLoc = { label: "Bandra Kurla Complex (BKC), Mumbai", city: "Mumbai", lat: 19.0653, lng: 72.8687 };
                 els.gpsBtn.classList.add("active");
             }
             runSearch(false);
@@ -1236,9 +1240,9 @@
                     const diff = Math.round(costliest.calc_final - cheapest.calc_final);
                     if (cheapest.is_open !== false && costliest.is_open === false) {
                         savingsBanner = `<div class="save-pill">OPEN NOW ON ${cheapest.app.toUpperCase()}</div>`;
-                    } else if (diff > 0) {
+                    } else if (diff > 0 && cheapest.is_open !== false) {
                         savingsBanner = `<div class="save-pill">SAVE ₹${diff} ON ${cheapest.app.toUpperCase()}</div>`;
-                    } else {
+                    } else if (cheapest.is_open !== false) {
                         savingsBanner = `<div class="save-pill neutral-pill">IDENTICAL FINAL PRICE</div>`;
                     }
 
@@ -1267,7 +1271,8 @@
                         `;
                     }
                     const isClosed = item.is_open === false;
-                    const isWinner = bestOpt && item.app === bestOpt.app && (!isClosed || availableOpts.every(o => o.is_open === false));
+                    // Never show "Lowest" tag on a closed outlet
+                    const isWinner = Boolean(bestOpt && item.app === bestOpt.app && !isClosed);
                     return `
                         <div class="battle-card ${isWinner ? 'winner-battle' : ''} ${isClosed ? 'is-closed-item' : ''}">
                             <div class="battle-head">
@@ -1320,9 +1325,9 @@
 
                 els.primarySection.innerHTML = `
                     <div class="winner-card ${best.is_open === false ? 'is-closed-item' : ''}">
-                        <span class="pill">Cheapest Overall &middot; ${escapeHtml(data.area || data.location)}</span>
+                        <span class="pill">${best.is_open === false ? 'Nearest Menu Estimate' : 'Cheapest Overall'} &middot; ${escapeHtml(data.area || data.location)}</span>
                         <div class="winner-price">₹${Math.round(best.calc_final)}</div>
-                        ${maxSave > 15 ? `<div class="save-pill">SAVE UP TO ₹${maxSave}</div>` : ''}
+                        ${maxSave > 15 && best.is_open !== false ? `<div class="save-pill">SAVE UP TO ₹${maxSave}</div>` : ''}
                         <h2 class="winner-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(best.dish_name)}</h2>
                         <p class="winner-meta">${escapeHtml(best.restaurant)}${formatDistTag(best)} &middot; <span class="dot ${getDotClass(best.app)}"></span>${best.app}${renderStatusBadge(best)}</p>
                         <div class="receipt winner-receipt">
@@ -1356,7 +1361,7 @@
                                     <div class="brand-app-row ${opt.is_open === false ? 'is-closed-item' : ''}">
                                         <div class="other-info">
                                             <span class="app-name"><span class="dot ${getDotClass(opt.app)}"></span>${opt.app}${renderStatusBadge(opt)}</span>
-                                            ${idx === 0 ? '<span class="win-tag">Lowest</span>' : ''}
+                                            ${idx === 0 && opt.is_open !== false ? '<span class="win-tag">Lowest</span>' : ''}
                                             <div class="other-meta">${escapeHtml(opt.dish_name)}${formatDistTag(opt)}</div>
                                         </div>
                                         <div class="other-action">
