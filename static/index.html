@@ -37,6 +37,42 @@
             opacity: 0.6;
             margin-right: 2px;
         }
+        .status-pill {
+            display: inline-flex;
+            align-items: center;
+            font-size: 10px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+            padding: 2px 6px;
+            border-radius: 999px;
+            vertical-align: middle;
+            margin-left: 6px;
+        }
+        .status-pill.open {
+            background: rgba(22, 163, 74, 0.12);
+            color: #15803d;
+        }
+        .status-pill.closed {
+            background: rgba(220, 38, 38, 0.12);
+            color: #dc2626;
+        }
+        [data-theme="dark"] .status-pill.open {
+            background: rgba(34, 197, 94, 0.18);
+            color: #4ade80;
+        }
+        [data-theme="dark"] .status-pill.closed {
+            background: rgba(248, 113, 113, 0.18);
+            color: #f87171;
+        }
+        .dist-tag {
+            font-size: 11px;
+            opacity: 0.78;
+            font-weight: 500;
+        }
+        .is-closed-item {
+            opacity: 0.82;
+        }
     </style>
 </head>
 <body>
@@ -338,6 +374,19 @@
             return `${cleanLabel}, ${cleanCity}`;
         }
 
+        function renderStatusBadge(item) {
+            const isOpen = item.is_open !== false;
+            return isOpen
+                ? `<span class="status-pill open">Open</span>`
+                : `<span class="status-pill closed">Closed</span>`;
+        }
+
+        function formatDistTag(item) {
+            const d = Number(item.distance_km);
+            if (!Number.isFinite(d) || d <= 0 || d >= 50) return "";
+            return ` &middot; <span class="dist-tag">${d.toFixed(1)} km</span>`;
+        }
+
         function canonBrandKey(name) {
             return String(name || "")
                 .replace(/\(.*?\)|\[.*?\]/g, " ")
@@ -423,7 +472,7 @@
             return merged.slice(0, 8);
         }
 
-        // ---------- AUTOCOMPLETE (LOCATION-AWARE LIVE SUGGESTIONS) ----------
+        // ---------- AUTOCOMPLETE ----------
         function debounce(fn, delay) {
             let timer;
             return (...args) => {
@@ -851,7 +900,7 @@
             const opts = (d.target_brand_options?.length ? d.target_brand_options : d.other_options || []).map(calcPrice);
             const lines = [
                 `Food Compare: ${d.brand ? d.brand + " - " : ""}${d.dish} (${d.area || d.location})`,
-                ...opts.slice(0, 5).map(o => `- ${o.app} (${o.restaurant}): ₹${Math.round(o.calc_final)}`)
+                ...opts.slice(0, 5).map(o => `- ${o.app} (${o.restaurant}${o.is_open === false ? " · Closed" : ""}): ₹${Math.round(o.calc_final)}`)
             ];
             await copyText(lines.join("\n"), "Price summary copied.");
         });
@@ -860,7 +909,7 @@
             try { await navigator.clipboard.writeText(text); if (successMsg) showToast(successMsg, duration); } catch {}
         }
 
-        // ---------- CART (CANONICAL BRAND PAIRING) ----------
+        // ---------- CART ----------
         function saveCart() { localStorage.setItem("fc_cart_v2", JSON.stringify(state.cart)); }
 
         function addToCart(item) {
@@ -1046,8 +1095,8 @@
             els.loading.classList.remove("hidden");
 
             const steps = [
-                `Finding nearest Swiggy outlets to ${rawArea}...`,
-                `Finding nearest Zomato outlets to ${rawArea}...`,
+                `Finding nearest open Swiggy outlets to ${rawArea}...`,
+                `Finding nearest open Zomato outlets to ${rawArea}...`,
                 "Calculating final bill breakdown..."
             ];
             let idx = 0;
@@ -1167,22 +1216,31 @@
             const alerts = [];
 
             if (hasBrand) {
-                const brandOpts = (data.target_brand_options || []).map(calcPrice).sort((a, b) => a.calc_final - b.calc_final);
+                const brandOpts = (data.target_brand_options || [])
+                    .map(calcPrice)
+                    .sort((a, b) => (a.is_open === false ? 1 : 0) - (b.is_open === false ? 1 : 0) || (a.calc_final - b.calc_final));
                 const byApp = {};
                 for (const opt of brandOpts) byApp[opt.app] = opt;
 
                 const platformsToShow = ["Swiggy", "Zomato"];
-                const availableOpts = platformsToShow.map(p => byApp[p]).filter(Boolean).sort((a, b) => a.calc_final - b.calc_final);
-                const lowestFinal = availableOpts[0]?.calc_final;
+                const availableOpts = platformsToShow
+                    .map(p => byApp[p])
+                    .filter(Boolean)
+                    .sort((a, b) => (a.is_open === false ? 1 : 0) - (b.is_open === false ? 1 : 0) || (a.calc_final - b.calc_final));
+                const bestOpt = availableOpts[0];
 
                 let savingsBanner = "";
                 if (availableOpts.length >= 2) {
                     const cheapest = availableOpts[0];
                     const costliest = availableOpts[availableOpts.length - 1];
                     const diff = Math.round(costliest.calc_final - cheapest.calc_final);
-                    savingsBanner = diff > 0
-                        ? `<div class="save-pill">SAVE ₹${diff} ON ${cheapest.app.toUpperCase()}</div>`
-                        : `<div class="save-pill neutral-pill">IDENTICAL FINAL PRICE</div>`;
+                    if (cheapest.is_open !== false && costliest.is_open === false) {
+                        savingsBanner = `<div class="save-pill">OPEN NOW ON ${cheapest.app.toUpperCase()}</div>`;
+                    } else if (diff > 0) {
+                        savingsBanner = `<div class="save-pill">SAVE ₹${diff} ON ${cheapest.app.toUpperCase()}</div>`;
+                    } else {
+                        savingsBanner = `<div class="save-pill neutral-pill">IDENTICAL FINAL PRICE</div>`;
+                    }
 
                     const baseSorted = [...availableOpts].sort((a, b) => a.item_subtotal - b.item_subtotal);
                     const baseDiff = Math.round(baseSorted[baseSorted.length - 1].item_subtotal - baseSorted[0].item_subtotal);
@@ -1208,13 +1266,17 @@
                             </div>
                         `;
                     }
-                    const isWinner = item.calc_final === lowestFinal;
+                    const isClosed = item.is_open === false;
+                    const isWinner = bestOpt && item.app === bestOpt.app && (!isClosed || availableOpts.every(o => o.is_open === false));
                     return `
-                        <div class="battle-card ${isWinner ? 'winner-battle' : ''}">
-                            <div class="battle-head"><span class="app-label"><span class="dot ${dotClass}"></span>${item.app}</span>${isWinner ? '<span class="win-tag">Lowest</span>' : ''}</div>
+                        <div class="battle-card ${isWinner ? 'winner-battle' : ''} ${isClosed ? 'is-closed-item' : ''}">
+                            <div class="battle-head">
+                                <span class="app-label"><span class="dot ${dotClass}"></span>${item.app}${renderStatusBadge(item)}</span>
+                                ${isWinner ? '<span class="win-tag">Lowest</span>' : ''}
+                            </div>
                             <div class="battle-price">₹${Math.round(item.calc_final)}</div>
                             <div class="battle-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(item.dish_name)}</div>
-                            <div class="other-meta" style="margin-bottom:8px;">${escapeHtml(item.restaurant)}</div>
+                            <div class="other-meta" style="margin-bottom:8px;">${escapeHtml(item.restaurant)}${formatDistTag(item)}</div>
                             <div class="receipt">
                                 <div><span>Item (${state.qty}x)</span><span>₹${fmtMoney(item.item_subtotal)}</span></div>
                                 <div><span>Delivery</span><span>${item.active_delivery === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + item.del_note + '</small>' : '₹' + fmtMoney(item.active_delivery)}</span></div>
@@ -1227,7 +1289,7 @@
                                 <button type="button" class="add-cart-btn card-cart-btn" data-battle-app="${appName}">+ Cart</button>
                                 <a href="${buildSmartHref(item.app, item.url)}" target="_blank" rel="noopener"
                                    data-order-app="${item.app}" data-order-dish="${escapeHtml(item.dish_name)}"
-                                   class="${isWinner ? 'cta-btn' : 'secondary-btn'} order-link">Order on ${item.app}</a>
+                                   class="${isWinner ? 'cta-btn' : 'secondary-btn'} order-link">${isClosed ? `View on ${item.app}` : `Order on ${item.app}`}</a>
                             </div>
                         </div>
                     `;
@@ -1249,18 +1311,20 @@
                 const others = (data.other_options || []).map(calcPrice);
                 if (others.length) { els.othersTitle.textContent = `Other Brands for "${data.dish}"`; renderOthersList(others); }
             } else {
-                const all = (data.other_options || []).map(calcPrice).sort((a, b) => a.calc_final - b.calc_final);
+                const all = (data.other_options || [])
+                    .map(calcPrice)
+                    .sort((a, b) => (a.is_open === false ? 1 : 0) - (b.is_open === false ? 1 : 0) || (a.calc_final - b.calc_final));
                 if (!all.length) return;
                 const best = all[0];
                 const maxSave = Math.round(all[all.length - 1].calc_final - best.calc_final);
 
                 els.primarySection.innerHTML = `
-                    <div class="winner-card">
+                    <div class="winner-card ${best.is_open === false ? 'is-closed-item' : ''}">
                         <span class="pill">Cheapest Overall &middot; ${escapeHtml(data.area || data.location)}</span>
                         <div class="winner-price">₹${Math.round(best.calc_final)}</div>
                         ${maxSave > 15 ? `<div class="save-pill">SAVE UP TO ₹${maxSave}</div>` : ''}
                         <h2 class="winner-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(best.dish_name)}</h2>
-                        <p class="winner-meta">${escapeHtml(best.restaurant)} &middot; <span class="dot ${getDotClass(best.app)}"></span>${best.app}</p>
+                        <p class="winner-meta">${escapeHtml(best.restaurant)}${formatDistTag(best)} &middot; <span class="dot ${getDotClass(best.app)}"></span>${best.app}${renderStatusBadge(best)}</p>
                         <div class="receipt winner-receipt">
                             <div><span>Item (${state.qty}x)</span><span>₹${fmtMoney(best.item_subtotal)}</span></div>
                             <div><span>Delivery</span><span>${best.active_delivery === 0 ? '<strong class="green-txt">FREE</strong>' : '₹' + fmtMoney(best.active_delivery)}</span></div>
@@ -1273,7 +1337,7 @@
                             <button type="button" id="winnerCartBtn" class="add-cart-btn card-cart-btn">+ Cart</button>
                             <a href="${buildSmartHref(best.app, best.url)}" target="_blank" rel="noopener"
                                data-order-app="${best.app}" data-order-dish="${escapeHtml(best.dish_name)}"
-                               class="cta-btn order-link">Order on ${best.app}</a>
+                               class="cta-btn order-link">${best.is_open === false ? `View on ${best.app}` : `Order on ${best.app}`}</a>
                         </div>
                     </div>
                 `;
@@ -1282,22 +1346,24 @@
 
                 if (data.same_brand_groups?.length) {
                     els.sameBrandList.innerHTML = data.same_brand_groups.map(group => {
-                        const opts = group.options.map(calcPrice).sort((a, b) => a.calc_final - b.calc_final);
+                        const opts = group.options
+                            .map(calcPrice)
+                            .sort((a, b) => (a.is_open === false ? 1 : 0) - (b.is_open === false ? 1 : 0) || (a.calc_final - b.calc_final));
                         return `
                             <div class="brand-box">
                                 <div class="brand-box-title">${escapeHtml(group.brand_name)}</div>
                                 ${opts.map((opt, idx) => `
-                                    <div class="brand-app-row">
+                                    <div class="brand-app-row ${opt.is_open === false ? 'is-closed-item' : ''}">
                                         <div class="other-info">
-                                            <span class="app-name"><span class="dot ${getDotClass(opt.app)}"></span>${opt.app}</span>
+                                            <span class="app-name"><span class="dot ${getDotClass(opt.app)}"></span>${opt.app}${renderStatusBadge(opt)}</span>
                                             ${idx === 0 ? '<span class="win-tag">Lowest</span>' : ''}
-                                            <div class="other-meta">${escapeHtml(opt.dish_name)}</div>
+                                            <div class="other-meta">${escapeHtml(opt.dish_name)}${formatDistTag(opt)}</div>
                                         </div>
                                         <div class="other-action">
                                             <span class="other-price">₹${Math.round(opt.calc_final)}</span>
                                             <a href="${buildSmartHref(opt.app, opt.url)}" target="_blank" rel="noopener"
                                                data-order-app="${opt.app}" data-order-dish="${escapeHtml(opt.dish_name)}"
-                                               class="mini-btn order-link">Order</a>
+                                               class="mini-btn order-link">${opt.is_open === false ? 'View' : 'Order'}</a>
                                         </div>
                                     </div>
                                 `).join("")}
@@ -1324,18 +1390,19 @@
             if (state.appFilter !== "ALL") list = list.filter(i => i.app === state.appFilter);
             if (state.budgetMax > 0) list = list.filter(i => i.calc_final <= state.budgetMax);
 
-            if (state.sortBy === "base") list.sort((a, b) => (a.item_subtotal - b.item_subtotal) || (a.calc_final - b.calc_final));
-            else if (state.sortBy === "high") list.sort((a, b) => b.calc_final - a.calc_final);
-            else list.sort((a, b) => (a.calc_final - b.calc_final) || (a.item_subtotal - b.item_subtotal));
+            const openRank = (i) => (i.is_open === false ? 1 : 0);
+            if (state.sortBy === "base") list.sort((a, b) => openRank(a) - openRank(b) || (a.item_subtotal - b.item_subtotal) || (a.calc_final - b.calc_final));
+            else if (state.sortBy === "high") list.sort((a, b) => openRank(a) - openRank(b) || (b.calc_final - a.calc_final));
+            else list.sort((a, b) => openRank(a) - openRank(b) || (a.calc_final - b.calc_final) || (a.item_subtotal - b.item_subtotal));
 
             if (!list.length) {
                 els.othersList.innerHTML = `<p class="empty-msg">No options match the selected platform or price filter.</p>`;
             } else {
                 els.othersList.innerHTML = list.map((item, idx) => `
-                    <div class="other-row">
+                    <div class="other-row ${item.is_open === false ? 'is-closed-item' : ''}">
                         <div class="other-info">
-                            <div class="other-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(item.dish_name)}</div>
-                            <div class="other-meta">${escapeHtml(item.restaurant)} &middot; <span class="dot ${getDotClass(item.app)}"></span>${item.app} &middot; Item ₹${fmtMoney(item.item_subtotal)}</div>
+                            <div class="other-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(item.dish_name)}${renderStatusBadge(item)}</div>
+                            <div class="other-meta">${escapeHtml(item.restaurant)}${formatDistTag(item)} &middot; <span class="dot ${getDotClass(item.app)}"></span>${item.app} &middot; Item ₹${fmtMoney(item.item_subtotal)}</div>
                         </div>
                         <div class="other-action">
                             <div class="price-stack">
@@ -1345,7 +1412,7 @@
                             <button type="button" class="add-cart-btn" data-cart-idx="${idx}">+ Cart</button>
                             <a href="${buildSmartHref(item.app, item.url)}" target="_blank" rel="noopener"
                                data-order-app="${item.app}" data-order-dish="${escapeHtml(item.dish_name)}"
-                               class="mini-btn order-link">Order</a>
+                               class="mini-btn order-link">${item.is_open === false ? 'View' : 'Order'}</a>
                         </div>
                     </div>
                 `).join("");
