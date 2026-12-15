@@ -48,7 +48,9 @@ DISH_MODIFIER_WORDS = {
     "masala", "butter", "tandoori", "schezwan", "mexican", "indian", "desi",
     "mini", "small", "medium", "large", "big", "king", "jumbo", "loaded",
     "stuffed", "dry", "gravy", "with", "and", "the", "for", "style", "deluxe",
-    "steam", "steamed", "himalayan", "darjeeling", "pan", "tossed",
+    "steam", "steamed", "himalayan", "darjeeling", "pan", "tossed", "dum",
+    "golden", "sweet", "hyderabadi", "boneless", "handi", "matka", "original",
+    "signature", "house", "ultimate",
 }
 
 KNOWN_CATEGORIES = {
@@ -239,6 +241,7 @@ def is_valid_dish_match(dish_name: str, user_query: str, allow_combos: bool = Fa
     if not q_tokens:
         return True
 
+    # 1. Category check (e.g. searching Pizza must match a Pizza)
     q_stems = _tokenize_stems(user_query)
     matched_cats = [cat for cat in KNOWN_CATEGORIES if cat in q_stems or _stem(cat) in q_stems]
     for cat in matched_cats:
@@ -246,11 +249,18 @@ def is_valid_dish_match(dish_name: str, user_query: str, allow_combos: bool = Fa
         if not any(a in d_stems for a in allowed):
             return False
 
-    core_words = [w for w in q_tokens if w not in DISH_MODIFIER_WORDS and _stem(w) not in DISH_MODIFIER_WORDS]
-    if core_words:
-        for cw in core_words:
-            cw_stem = _stem(cw)
-            allowed = CATEGORY_SYNONYMS.get(cw_stem, {cw, cw_stem})
+    # 2. Strict ingredient / flavor check (e.g. "Corn Classic Pizza" MUST contain "corn", not Mushroom/Margherita)
+    flavor_words = [
+        w for w in q_tokens
+        if w not in DISH_MODIFIER_WORDS
+        and _stem(w) not in DISH_MODIFIER_WORDS
+        and w not in KNOWN_CATEGORIES
+        and _stem(w) not in KNOWN_CATEGORIES
+    ]
+    if flavor_words:
+        for fw in flavor_words:
+            fw_stem = _stem(fw)
+            allowed = CATEGORY_SYNONYMS.get(fw_stem, {fw, fw_stem})
             if any(a in d_stems for a in allowed):
                 return True
         return False
@@ -362,14 +372,12 @@ def _read_resp_text(resp) -> str:
 
 
 def _expand_area_text_to_slugs(text: str) -> list:
-    """Cleanly extracts Zomato locality slugs without polluting with road/building words."""
     cleaned = re.sub(r"\b\d{6}\b", "", (text or "").lower())
     cleaned = re.sub(r"[^a-z0-9\s-]", " ", cleaned)
     words = [w for w in cleaned.split() if w]
     if not words:
         return []
 
-    # Skip obvious street/road/building segments like "Khotachi Wadi Road" or "Dahanu Railway Station"
     if any(w in ("road", "marg", "lane", "street", "station", "railway", "college", "school", "university", "hospital", "mall") for w in words):
         return []
 
@@ -778,19 +786,15 @@ def _build_dynamic_locality_slugs(target_areas: list, live_areas: list, live_cit
             if s not in slugs:
                 slugs.append(s)
 
-    # 1. Exact locality of the target brand from Swiggy (if found)
     for ta in (target_areas or []):
         push_many(ta)
 
-    # 2. User's OWN delivery area (e.g. 'Girgaon' from 'Khotachi Wadi Road, Girgaon') — ALWAYS top priority!
     for seg in (area or "").split(","):
         push_many(seg)
 
-    # 3. Live nearby deliverable neighborhoods from Swiggy
     for la in (live_areas or []):
         push_many(la)
 
-    # 4. Tier-2/3 city locality fallbacks (e.g. 'dahanu-locality', 'dahanu')
     for lc in (live_cities or []):
         push_raw(f"{lc}-locality")
         push_raw(lc)
@@ -809,7 +813,6 @@ def _brand_slug_variants(brand: str) -> list:
     raw = re.sub(r"[^a-z0-9\s]", " ", raw).strip()
     s1 = re.sub(r"\s+", "-", raw)
 
-    # Exact canonical slugs for major chains so we don't waste probes on duplicates
     if "domino" in s1:
         return ["dominos-pizza"]
     if "mcdonald" in s1 or s1 == "mcd":
@@ -822,7 +825,7 @@ def _brand_slug_variants(brand: str) -> list:
         return ["wow-momo"]
     if "la-pinoz" in s1:
         return ["la-pinoz-pizza"]
-    if "kfc" == s1:
+    if s1 == "kfc":
         return ["kfc"]
 
     variants = [s1] if s1 else []
