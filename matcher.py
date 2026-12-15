@@ -12,7 +12,6 @@ FOOD_SUFFIX_WORDS = {
     "kitchen", "cafe", "wraps", "rolls", "momos", "momo", "desserts", "sweets",
 }
 
-# Common single words that should NEVER match a brand by themselves
 AMBIGUOUS_BRAND_WORDS = {
     "king", "hut", "singh", "point", "house", "box", "hub", "club", "adda",
     "story", "blues", "wok", "bowl", "slice", "crust", "bite", "bites",
@@ -92,7 +91,6 @@ BRAND_ALIASES = {
 
 
 def strip_locality_tag(name: str) -> str:
-    """Removes '(Fort)', '[Colaba]', ', Mumbai' suffixes from restaurant names."""
     s = re.sub(r"\(.*?\)|\[.*?\]", " ", name or "")
     s = re.split(r"\s[-|–—]\s|,", s)[0]
     return re.sub(r"\s+", " ", s).strip()
@@ -115,7 +113,6 @@ def canonical_brand_key(name: str) -> str:
     if compact in BRAND_ALIASES:
         return BRAND_ALIASES[compact]
 
-    # Match known chain only at the START with a word boundary (prevents 'night king' matching)
     for alias in sorted(BRAND_ALIASES.keys(), key=len, reverse=True):
         if len(alias) >= 4 and (joined == alias or joined.startswith(alias + " ")):
             return BRAND_ALIASES[alias]
@@ -124,11 +121,9 @@ def canonical_brand_key(name: str) -> str:
 
 
 def _safe_core_name(key: str) -> str:
-    """Strips trailing food suffix ONLY when the remaining core is unique and non-ambiguous."""
     words = key.split()
     if len(words) < 2:
         return ""
-    # Only strip trailing food words (never leading words like 'Burger' in 'Burger King')
     trimmed = list(words)
     while len(trimmed) > 1 and trimmed[-1] in FOOD_SUFFIX_WORDS:
         trimmed.pop()
@@ -148,21 +143,17 @@ def brands_are_same(name_a: str, name_b: str) -> bool:
     if key_a == key_b:
         return True
 
-    # Whole-word phrase containment (e.g. 'burger king' inside 'burger king fort')
     shorter, longer = (key_a, key_b) if len(key_a) <= len(key_b) else (key_b, key_a)
     if len(shorter) >= 4 and shorter not in AMBIGUOUS_BRAND_WORDS:
         if re.search(rf"\b{re.escape(shorter)}\b", longer):
-            # Ensure we don't match a 1-word generic token inside a totally different brand
             if " " in shorter or len(shorter) >= 6 or len(longer.split()) <= 2:
                 return True
 
-    # Check safe trailing-suffix core (e.g. 'joeys pizza' == 'joeys')
     core_a = _safe_core_name(key_a) or key_a
     core_b = _safe_core_name(key_b) or key_b
     if core_a == core_b and core_a not in AMBIGUOUS_BRAND_WORDS and len(core_a) >= 5:
         return True
 
-    # Strict fuzzy match only for near-identical full brand names (handles minor typos)
     if abs(len(key_a) - len(key_b)) <= 3 and len(shorter) >= 6:
         if SequenceMatcher(None, key_a, key_b).ratio() >= 0.90:
             return True
@@ -184,6 +175,7 @@ def enrich_item(raw: dict) -> dict:
     discount = round(float(raw.get("discount") or 0), 2)
     gst = round(base_price * 0.05, 2)
     final_price = round(max(0.0, base_price + delivery_fee + packaging_fee + platform_fee + gst - discount), 2)
+    dist_km = float(raw.get("distance_km") if raw.get("distance_km") is not None else 99.0)
 
     return {
         "app": raw.get("app", "Swiggy"),
@@ -196,13 +188,18 @@ def enrich_item(raw: dict) -> dict:
         "gst": gst,
         "discount": discount,
         "final_price": final_price,
-        "distance_km": float(raw.get("distance_km") if raw.get("distance_km") is not None else 99.0),
+        "distance_km": round(dist_km, 2),
+        "is_open": bool(raw.get("is_open", True)),
         "url": raw.get("url", ""),
     }
 
 
+def _slot_priority(item: dict) -> tuple:
+    """Open outlets ALWAYS beat closed ones; then nearest GPS distance; then lowest bill."""
+    return (0 if item.get("is_open", True) else 1, round(item.get("distance_km", 99.0), 1), item["final_price"])
+
+
 def _dedupe_per_app_and_brand(items: list) -> list:
-    """Keeps only the best single offer per (app, canonical_brand)."""
     best_map = {}
     for item in items:
         if item["base_price"] <= 0:
@@ -217,16 +214,11 @@ def _dedupe_per_app_and_brand(items: list) -> list:
                 break
 
         slot = matched_key or (app, b_key)
-        if slot not in best_map:
+        if slot not in best_map or _slot_priority(item) < _slot_priority(best_map[slot]):
             best_map[slot] = item
-        else:
-            prev = best_map[slot]
-            prev_rank = (round(prev["distance_km"], 1), prev["final_price"])
-            curr_rank = (round(item["distance_km"], 1), item["final_price"])
-            if curr_rank < prev_rank:
-                best_map[slot] = item
 
-    return sorted(best_map.values(), key=lambda x: (x["final_price"], x["base_price"]))
+    # Open options first, then lowest final price
+    return sorted(best_map.values(), key=lambda x: (0 if x["is_open"] else 1, x["final_price"], x["base_price"]))
 
 
 def calculate_best_deal(raw_results: list, target_brand: str = "") -> dict:
@@ -253,13 +245,16 @@ def calculate_best_deal(raw_results: list, target_brand: str = "") -> dict:
         for opt in all_options:
             if matches_target_brand(opt["restaurant"], target_brand_clean):
                 app = opt["app"]
-                if app not in per_app_target or opt["final_price"] < per_app_target[app]["final_price"]:
+                if app not in per_app_target or _slot_priority(opt) < _slot_priority(per_app_target[app]):
                     per_app_target[app] = opt
             else:
                 other_options.append(opt)
 
-        target_brand_options = sorted(per_app_target.values(), key=lambda x: x["final_price"])
-        other_options.sort(key=lambda x: (x["final_price"], x["base_price"]))
+        target_brand_options = sorted(
+            per_app_target.values(),
+            key=lambda x: (0 if x["is_open"] else 1, x["final_price"]),
+        )
+        other_options.sort(key=lambda x: (0 if x["is_open"] else 1, x["final_price"], x["base_price"]))
     else:
         other_options = list(all_options)
 
@@ -269,7 +264,7 @@ def calculate_best_deal(raw_results: list, target_brand: str = "") -> dict:
         for cluster in brand_clusters:
             if brands_are_same(cluster["key"], opt["restaurant"]):
                 app = opt["app"]
-                if app not in cluster["by_app"] or opt["final_price"] < cluster["by_app"][app]["final_price"]:
+                if app not in cluster["by_app"] or _slot_priority(opt) < _slot_priority(cluster["by_app"][app]):
                     cluster["by_app"][app] = opt
                 placed = True
                 break
@@ -284,7 +279,7 @@ def calculate_best_deal(raw_results: list, target_brand: str = "") -> dict:
     same_brand_groups = []
     for cluster in brand_clusters:
         if len(cluster["by_app"]) >= 2:
-            opts = sorted(cluster["by_app"].values(), key=lambda x: x["final_price"])
+            opts = sorted(cluster["by_app"].values(), key=lambda x: (0 if x["is_open"] else 1, x["final_price"]))
             savings = round(opts[-1]["final_price"] - opts[0]["final_price"], 2)
             same_brand_groups.append({
                 "brand_name": cluster["brand_name"],
