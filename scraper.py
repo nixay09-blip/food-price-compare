@@ -1,6 +1,7 @@
 import asyncio
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 import gzip
 import http.cookiejar
 import json
@@ -26,66 +27,15 @@ ZOMATO_CITY_IDS = {
     "puducherry": 37, "surat": 38, "varanasi": 39, "patna": 40,
 }
 
-COMBO_PENALTY_KEYWORDS = [
-    "+", "combo", "meal", "pack of", "set of", "puff",
-    "fries", "coke", "pepsi", "drink", "beverage", "feast",
-    "bucket", "box", "thali", "2 pcs", "2x", "buy 1", "platter",
-    "party", "doubles", "6in1", "2in1", "4in1", "hamper",
-]
+# Only minimal universal linguistic stopwords (no dish/flavor hardcoding!)
+STOPWORDS = {"and", "the", "for", "with", "of", "in", "on", "to", "a", "an", "by"}
+NON_VEG_WORDS = {"chicken", "mutton", "egg", "fish", "prawn", "meat", "keema", "pepperoni", "sausage", "bacon", "ham", "nonveg"}
 
-UPSELL_KEYWORDS = [
-    "double", "cheese burst", "dominoid", "volcano", "ultimate",
-    "crown", "stuffed", "big big", "giant", "monster", "loaded",
-    "schezwan", "tandoori", "makhani", "peri peri", "triple", "extra",
-]
-
-NON_VEG_WORDS = ["chicken", "mutton", "egg", "fish", "prawn", "meat", "keema", "pepperoni", "sausage", "non-veg"]
-
-DISH_MODIFIER_WORDS = {
-    "veg", "vegetable", "non", "nonveg", "crispy", "spicy", "classic", "regular",
-    "reg", "cheese", "cheesy", "double", "extra", "special", "plain", "fried",
-    "grilled", "baked", "roasted", "hot", "cold", "fresh", "tasty", "peri",
-    "masala", "butter", "tandoori", "schezwan", "mexican", "indian", "desi",
-    "mini", "small", "medium", "large", "big", "king", "jumbo", "loaded",
-    "stuffed", "dry", "gravy", "with", "and", "the", "for", "style", "deluxe",
-    "steam", "steamed", "himalayan", "darjeeling", "pan", "tossed", "dum",
-    "golden", "sweet", "hyderabadi", "boneless", "handi", "matka", "original",
-    "signature", "house", "ultimate",
-}
-
-KNOWN_CATEGORIES = {
-    "burger", "pizza", "biryani", "dosa", "idli", "momo", "cake", "sandwich",
-    "pasta", "noodles", "roll", "wrap", "paratha", "thali", "coffee", "chai",
-    "fries", "waffle", "pav", "samosa", "shawarma", "taco", "sub", "manchurian",
-    "maggi", "pulao", "khichdi", "shake", "brownie", "kulcha", "naan", "roti",
-    "bhature", "dhokla", "vada", "uttapam", "salad", "soup", "quesadilla",
-}
-
-CATEGORY_SYNONYMS = {
-    "burger": {"burger", "whopper", "mcveggie", "mcaloo", "mcspicy", "mcchicken", "zinger", "tikki"},
-    "pizza": {"pizza", "margherita", "farmhouse", "dominoid", "calzone"},
-    "roll": {"roll", "wrap", "frankie", "shawarma", "kathi"},
-    "wrap": {"wrap", "roll", "frankie", "shawarma", "burrito"},
-    "noodles": {"noodle", "hakka", "chowmein"},
-    "momo": {"momo", "dimsum", "dumpling"},
-}
-
-EXCLUSIVE_DISH_BRANDS = {
-    "mcaloo": "mcdonald",
-    "mcveggie": "mcdonald",
-    "mcchicken": "mcdonald",
-    "mcspicy": "mcdonald",
-    "mcpuff": "mcdonald",
-    "mcflurry": "mcdonald",
-    "maharaja mac": "mcdonald",
-    "whopper": "burger king",
-    "bk classic": "burger king",
-    "zinger": "kfc",
-    "chizza": "kfc",
-    "chicken dominator": "domino",
-    "peppy paneer": "domino",
-    "indie tandoori": "domino",
-}
+# Universal regex patterns for multi-packs & combos (no brittle dish lists)
+MULTIPACK_RE = re.compile(
+    r"(?:^\s*\d+\s+[a-z]|\b\d+\s*(?:x|pcs?|pieces?|pack|packs|set|nos?)\b|\b(?:pack|set|buy|get)\s+\d+|\+|&|\b(?:combo|meal|feast|bucket|platter|hamper|party|duo|trio|doubles|box\s+of)\b)",
+    flags=re.I,
+)
 
 NON_AREA_TOKENS = {
     "east", "west", "north", "south", "road", "marg", "lane", "street", "nagar",
@@ -157,14 +107,6 @@ def append_text_highlight(url: str, dish_name: str) -> str:
     return f"{base}#:~:text={encoded}"
 
 
-def get_exclusive_owner(dish_name: str) -> str:
-    low = (dish_name or "").lower()
-    for kw, owner in EXCLUSIVE_DISH_BRANDS.items():
-        if kw in low:
-            return owner
-    return ""
-
-
 def get_short_brand_query(brand: str, dish: str) -> str:
     b_words = [w for w in re.sub(r"[^a-zA-Z0-9\s]", "", brand).split() if w]
     d_words = [w for w in re.sub(r"[^a-zA-Z0-9\s]", "", dish).split() if w]
@@ -177,8 +119,11 @@ def get_short_brand_query(brand: str, dish: str) -> str:
     return " ".join(combined)
 
 
+# ---------------- ZERO-HARDCODING UNIVERSAL DISH MATCHING ----------------
 def _stem(word: str) -> str:
     w = (word or "").lower().strip()
+    if len(w) > 3 and w.endswith("ies"):
+        return w[:-3] + "y"
     if len(w) > 3 and w.endswith("es") and w not in ("cheese", "fries", "noodles"):
         return w[:-2]
     if len(w) > 3 and w.endswith("s") and w not in ("fries", "noodles"):
@@ -186,125 +131,118 @@ def _stem(word: str) -> str:
     return w
 
 
-def _tokenize_stems(text: str) -> set:
-    tokens = [w for w in re.sub(r"[^a-z0-9\s]", " ", (text or "").lower()).split() if len(w) > 2]
-    stems = set(tokens)
-    for t in tokens:
-        stems.add(_stem(t))
-    return stems
+def _meaningful_tokens(text: str) -> list:
+    raw = re.sub(r"[^a-z0-9\s]", " ", (text or "").lower()).split()
+    out = []
+    for w in raw:
+        if len(w) >= 2 and w not in STOPWORDS:
+            out.append(w)
+    return out
 
 
-def get_main_category(dish: str) -> str:
-    q_stems = _tokenize_stems(dish)
-    for cat in KNOWN_CATEGORIES:
-        if cat in q_stems or _stem(cat) in q_stems:
-            return cat
-    words = [w for w in re.sub(r"[^a-z0-9\s]", "", (dish or "").lower()).split() if len(w) > 2]
-    return words[-1] if words else (dish or "").lower().strip()
+def _word_matches_list(q_word: str, dish_tokens: list) -> float:
+    """Returns 1.0 for exact/stem match, 0.78-0.95 for phonetic/typo match (e.g. peri <-> piri), else 0.0."""
+    qs = _stem(q_word)
+    best = 0.0
+    for dt in dish_tokens:
+        ds = _stem(dt)
+        if q_word == dt or qs == ds:
+            return 1.0
+        if len(qs) >= 4 and len(ds) >= 4 and (qs in ds or ds in qs):
+            best = max(best, 0.90)
+        elif len(qs) >= 4 and len(ds) >= 4 and abs(len(qs) - len(ds)) <= 2:
+            ratio = SequenceMatcher(None, qs, ds).ratio()
+            if ratio >= 0.75:
+                best = max(best, ratio)
+    return best
 
 
-def _has_combo_keyword(dish_name: str, user_query: str) -> bool:
-    d = (dish_name or "").lower()
-    q = (user_query or "").lower()
-    return any(kw in d and kw not in q for kw in COMBO_PENALTY_KEYWORDS)
+def _is_multipack_or_combo(dish_name: str, user_query: str) -> bool:
+    if MULTIPACK_RE.search(user_query or ""):
+        return False
+    return bool(MULTIPACK_RE.search(dish_name or ""))
 
 
-def _is_hard_mismatch(dish_name: str, user_query: str) -> bool:
-    d = (dish_name or "").lower()
-    q = (user_query or "").lower()
-
-    if not any(nv in q for nv in NON_VEG_WORDS):
-        if any(nv in d for nv in NON_VEG_WORDS):
-            return True
-
-    main_cat = get_main_category(user_query)
-    if main_cat == "pizza" and any(w in d for w in ["sandwich", "burger", "pasta", "roll", "wrap", "toast", "dip", "bottle", "pepsi", "coke"]):
+def _violates_veg_preference(dish_name: str, user_query: str) -> bool:
+    q_tokens = set(_meaningful_tokens(user_query))
+    d_tokens = set(_meaningful_tokens(dish_name))
+    if not (q_tokens & NON_VEG_WORDS) and (d_tokens & NON_VEG_WORDS):
         return True
-    if main_cat == "burger" and any(w in d for w in ["pizza", "sandwich", "biryani", "pasta", "quesadilla", "manchurian", "dip", "coke", "pepsi"]):
-        return True
-    if main_cat == "biryani" and any(w in d for w in ["pizza", "burger", "sandwich", "waffle", "cake", "ice cream", "shake"]):
-        return True
-    if main_cat == "momo" and any(w in d for w in ["pizza", "burger", "biryani", "dosa", "idli", "cake", "shake"]):
-        return True
-
     return False
 
 
-def is_valid_dish_match(dish_name: str, user_query: str, allow_combos: bool = False) -> bool:
-    if not dish_name or _is_hard_mismatch(dish_name, user_query):
-        return False
-    if not allow_combos and _has_combo_keyword(dish_name, user_query):
-        return False
+def compute_query_coverage(dish_name: str, user_query: str) -> tuple:
+    """Returns (coverage_ratio, matched_words, total_unique_query_words)."""
+    q_tokens = list(dict.fromkeys(_meaningful_tokens(user_query)))
+    d_tokens = _meaningful_tokens(dish_name)
+    if not q_tokens or not d_tokens:
+        return (0.0, 0, len(q_tokens))
 
-    d_stems = _tokenize_stems(dish_name)
-    q_tokens = [w for w in re.sub(r"[^a-z0-9\s]", " ", (user_query or "").lower()).split() if len(w) > 2 and w not in ("and", "the", "for", "with")]
-    if not q_tokens:
-        return True
-
-    # 1. Category check (e.g. searching Pizza must match a Pizza)
-    q_stems = _tokenize_stems(user_query)
-    matched_cats = [cat for cat in KNOWN_CATEGORIES if cat in q_stems or _stem(cat) in q_stems]
-    for cat in matched_cats:
-        allowed = CATEGORY_SYNONYMS.get(cat, {cat, _stem(cat)})
-        if not any(a in d_stems for a in allowed):
-            return False
-
-    # 2. Strict ingredient / flavor check (e.g. "Corn Classic Pizza" MUST contain "corn", not Mushroom/Margherita)
-    flavor_words = [
-        w for w in q_tokens
-        if w not in DISH_MODIFIER_WORDS
-        and _stem(w) not in DISH_MODIFIER_WORDS
-        and w not in KNOWN_CATEGORIES
-        and _stem(w) not in KNOWN_CATEGORIES
-    ]
-    if flavor_words:
-        for fw in flavor_words:
-            fw_stem = _stem(fw)
-            allowed = CATEGORY_SYNONYMS.get(fw_stem, {fw, fw_stem})
-            if any(a in d_stems for a in allowed):
-                return True
-        return False
-
-    return any(w in d_stems or _stem(w) in d_stems for w in q_tokens)
+    score_sum = 0.0
+    matched = 0
+    for qw in q_tokens:
+        m = _word_matches_list(qw, d_tokens)
+        if m >= 0.75:
+            matched += 1
+            score_sum += m
+    return (score_sum / len(q_tokens), matched, len(q_tokens))
 
 
 def filter_matching_dishes(dishes: list, user_query: str, name_key: str = "name") -> list:
-    strict = [d for d in dishes if is_valid_dish_match(d[name_key], user_query, allow_combos=False)]
-    if strict:
-        return strict
-    return [d for d in dishes if is_valid_dish_match(d[name_key], user_query, allow_combos=True)]
+    """Zero-hardcoding tiered filter: prefers 100% query coverage & non-combo, gracefully falls back if needed."""
+    q_tokens = list(dict.fromkeys(_meaningful_tokens(user_query)))
+    if not q_tokens:
+        return dishes
+
+    tier_exact_single = []
+    tier_exact_any = []
+    tier_partial_single = []
+
+    for d in dishes:
+        dname = d.get(name_key) or ""
+        if not dname or _violates_veg_preference(dname, user_query):
+            continue
+        cov, matched, total = compute_query_coverage(dname, user_query)
+        is_combo = _is_multipack_or_combo(dname, user_query)
+
+        # Require full token match when query has 2+ distinct words (e.g. "Peri Peri Fries" -> needs peri + fries)
+        if matched == total and cov >= 0.75:
+            if not is_combo:
+                tier_exact_single.append(d)
+            else:
+                tier_exact_any.append(d)
+        elif total >= 2 and matched >= max(1, total - 1) and cov >= 0.55 and not is_combo:
+            # Keep partial single-item matches as fallback ONLY if no exact matches exist
+            tier_partial_single.append(d)
+
+    if tier_exact_single:
+        return tier_exact_single
+    if tier_exact_any:
+        return tier_exact_any
+    return tier_partial_single
 
 
 def dish_rank_key(dish_name: str, user_query: str, price: float, dist_km: float = 0.0, is_open: bool = True) -> tuple:
-    d_clean = re.sub(r"[^a-z0-9\s]", " ", (dish_name or "").lower()).strip()
-    d_clean = re.sub(r"\s+", " ", d_clean)
+    cov, matched, total = compute_query_coverage(dish_name, user_query)
+    missing = max(0, total - matched)
+    is_combo = 1 if _is_multipack_or_combo(dish_name, user_query) else 0
+
+    d_clean = re.sub(r"[^a-z0-9\s]", " ", clean_highlight_phrase(dish_name).lower()).strip()
     q_clean = re.sub(r"[^a-z0-9\s]", " ", (user_query or "").lower()).strip()
-    q_clean = re.sub(r"\s+", " ", q_clean)
+    sim = SequenceMatcher(None, d_clean, q_clean).ratio()
+    extra_words = abs(len(_meaningful_tokens(d_clean)) - len(_meaningful_tokens(q_clean)))
 
-    d_base = re.sub(r"\b(regular|reg|classic|small|personal)\b", "", d_clean).strip()
-    d_base = re.sub(r"\s+", " ", d_base)
-
-    d_stems = _tokenize_stems(dish_name)
-    q_words = [w for w in q_clean.split() if len(w) > 2 and w != "and"]
-    matched_count = sum(1 for w in q_words if w in d_stems or _stem(w) in d_stems)
-    missing = max(0, len(q_words) - matched_count)
-
-    upsell_pen = sum(1 for kw in UPSELL_KEYWORDS if kw in d_clean and kw not in q_clean)
-    addon_pen = sum(1 for kw in COMBO_PENALTY_KEYWORDS if kw in d_clean and kw not in q_clean)
-
-    if d_clean == q_clean or d_base == q_clean:
-        exact_tier = 0
-    elif d_base == q_clean.replace(" pizza", "").strip() and "pizza" in q_clean:
-        exact_tier = 0
-    elif missing == 0 and upsell_pen == 0 and addon_pen == 0:
-        exact_tier = 1
-    elif missing == 0:
-        exact_tier = 2
-    else:
-        exact_tier = 3
-
-    extra_words = abs(len(d_base.split()) - len(q_clean.split()))
-    return (0 if is_open else 1, addon_pen, exact_tier, upsell_pen, missing, round(dist_km, 1), extra_words, price)
+    # Priority: Open -> Non-combo -> Missing words -> High coverage -> String similarity -> Nearest GPS -> Compactness -> Price
+    return (
+        0 if is_open else 1,
+        is_combo,
+        missing,
+        -round(cov, 2),
+        -round(sim, 2),
+        round(dist_km, 1),
+        extra_words,
+        price,
+    )
 
 
 def build_zomato_order_url(raw_url: str, dish_name: str) -> str:
@@ -405,7 +343,7 @@ def _expand_area_text_to_slugs(text: str) -> list:
     return out
 
 
-# ---------------- 1. SWIGGY ALL-INDIA LIVE ENGINE (OPEN/CLOSED + NEAREST) ----------------
+# ---------------- 1. SWIGGY ALL-INDIA LIVE ENGINE ----------------
 def is_swiggy_unserviceable(data: dict) -> bool:
     if not isinstance(data, dict):
         return True
@@ -601,6 +539,7 @@ def pick_swiggy_items(candidates: list, dish: str, brand: str = "", limit: int =
     selected = []
     seen_brands = set()
 
+    # For target brand, emit up to 5 top dish variants so matcher.py can do exact Pairwise / AI matching!
     if brand.strip():
         brand_pool = [
             c for c in valid_pool
@@ -612,9 +551,16 @@ def pick_swiggy_items(candidates: list, dish: str, brand: str = "", limit: int =
                     x["dish_name"], dish, x["base_price"], x.get("distance_km", 99.0), x.get("is_open", True)
                 )
             )
-            best_b = brand_pool[0]
-            seen_brands.add(canonical_brand_key(best_b.get("raw_restaurant", best_b["restaurant"])))
-            selected.append(best_b)
+            seen_dish_names = set()
+            for cand in brand_pool:
+                dn = cand["dish_name"].lower()
+                if dn in seen_dish_names:
+                    continue
+                seen_dish_names.add(dn)
+                selected.append(cand)
+                if len(seen_dish_names) >= 5:
+                    break
+            seen_brands.add(canonical_brand_key(brand_pool[0].get("raw_restaurant", brand_pool[0]["restaurant"])))
 
     other_pool = list(valid_pool)
     other_pool.sort(
@@ -623,18 +569,21 @@ def pick_swiggy_items(candidates: list, dish: str, brand: str = "", limit: int =
         )
     )
 
+    others_added = 0
     for c in other_pool:
         r_key = canonical_brand_key(c.get("raw_restaurant", c["restaurant"]))
         if r_key in seen_brands:
             continue
         seen_brands.add(r_key)
         selected.append(c)
-        if len(selected) >= limit:
+        others_added += 1
+        if others_added >= limit:
             break
 
     return [
         {
             "app": "Swiggy",
+            "query_dish": dish,
             "restaurant": item["restaurant"],
             "locality": item.get("locality", ""),
             "dish_name": item["dish_name"],
@@ -740,25 +689,28 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
                     matches = filter_matching_dishes(dishes_found, dish, name_key="name")
                     if matches:
                         matches.sort(key=lambda x: dish_rank_key(x["name"], dish, x["price"]))
-                        best = matches[0]
                         r_info = r_obj["info"]
                         locality = clean_name(r_info.get("areaName") or r_info.get("locality") or "")
                         r_name = clean_name(r_info.get("name", format_brand_display(brand)))
                         disp_rest = format_rest_with_locality(r_name, locality)
-                        add_items([{
-                            "app": "Swiggy",
-                            "restaurant": disp_rest,
-                            "locality": locality,
-                            "dish_name": best["name"],
-                            "base_price": best["price"],
-                            "delivery_fee": 35,
-                            "packaging_fee": 20,
-                            "platform_fee": 10,
-                            "discount": 0,
-                            "distance_km": r_obj["distance_km"],
-                            "is_open": r_obj["is_open"],
-                            "url": build_swiggy_direct_url(r_info, best["name"], raw_city_slug),
-                        }])
+                        batch = []
+                        for best in matches[:5]:
+                            batch.append({
+                                "app": "Swiggy",
+                                "query_dish": dish,
+                                "restaurant": disp_rest,
+                                "locality": locality,
+                                "dish_name": best["name"],
+                                "base_price": best["price"],
+                                "delivery_fee": 35,
+                                "packaging_fee": 20,
+                                "platform_fee": 10,
+                                "discount": 0,
+                                "distance_km": r_obj["distance_km"],
+                                "is_open": r_obj["is_open"],
+                                "url": build_swiggy_direct_url(r_info, best["name"], raw_city_slug),
+                            })
+                        add_items(batch)
                         break
 
     data_g = call_search(dish, tab="DISH")
@@ -772,7 +724,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
     return results, top_areas, top_cities
 
 
-# ---------------- 2. ZOMATO ALL-INDIA DYNAMIC ENGINE (USER AREA #1 PRIORITY) ----------------
+# ---------------- 2. ZOMATO ALL-INDIA DYNAMIC ENGINE ----------------
 def _build_dynamic_locality_slugs(target_areas: list, live_areas: list, live_cities: list, area: str, location: str = "") -> list:
     slugs = []
 
@@ -1124,7 +1076,6 @@ def _fetch_zomato_sync(
             city_slug_options.append(lc_clean)
 
     top_loc_text = locality_slugs[0].replace("-", " ") if locality_slugs else location
-    is_exclusive = bool(get_exclusive_owner(dish))
 
     def fetch_discovery_raw(task_tuple):
         kind, url_or_path, is_local = task_tuple
@@ -1154,13 +1105,12 @@ def _fetch_zomato_sync(
             brand_tasks.append(("page", f"/{city_slug}/{locality_slugs[0]}-restaurants?q={q_b}", True))
         brand_tasks.append(("page", f"/{city_slug}/restaurants?q={q_b}", False))
 
-    if not is_exclusive:
-        gen_tasks.append(("suggest", make_suggest_url(f"{dish} {top_loc_text}".strip()), True))
-        gen_tasks.append(("suggest", make_suggest_url(dish), True))
-        q_d = urllib.parse.quote(dish)
-        for loc_s in locality_slugs[:2]:
-            gen_tasks.append(("page", f"/{city_slug}/{loc_s}-restaurants?q={q_d}", True))
-        gen_tasks.append(("page", f"/{city_slug}/restaurants?q={q_d}", False))
+    gen_tasks.append(("suggest", make_suggest_url(f"{dish} {top_loc_text}".strip()), True))
+    gen_tasks.append(("suggest", make_suggest_url(dish), True))
+    q_d = urllib.parse.quote(dish)
+    for loc_s in locality_slugs[:2]:
+        gen_tasks.append(("page", f"/{city_slug}/{loc_s}-restaurants?q={q_d}", True))
+    gen_tasks.append(("page", f"/{city_slug}/restaurants?q={q_d}", False))
 
     brand_outlets = []
     seen_brand_urls = set()
@@ -1183,27 +1133,26 @@ def _fetch_zomato_sync(
             except Exception:
                 pass
 
-    if not is_exclusive:
-        for pe in (peer_entries or [])[:6]:
-            pb_name = pe["name"]
-            pb_loc = pe.get("locality") or ""
-            pb_slugs = _brand_slug_variants(pb_name)
-            if not pb_slugs:
-                continue
-            loc_options = _expand_area_text_to_slugs(pb_loc)[:2] or locality_slugs[:2]
-            for c_sl in city_slug_options[:2]:
-                for loc_s in loc_options:
-                    u = f"https://www.zomato.com/{c_sl}/{pb_slugs[0]}-{loc_s}/order"
-                    if u not in seen_gen_urls:
-                        seen_gen_urls.add(u)
-                        general_outlets.append({
-                            "url": u,
-                            "name": pb_name,
-                            "lat": None,
-                            "lng": None,
-                            "from_local": True,
-                            "is_peer": True,
-                        })
+    for pe in (peer_entries or [])[:6]:
+        pb_name = pe["name"]
+        pb_loc = pe.get("locality") or ""
+        pb_slugs = _brand_slug_variants(pb_name)
+        if not pb_slugs:
+            continue
+        loc_options = _expand_area_text_to_slugs(pb_loc)[:2] or locality_slugs[:2]
+        for c_sl in city_slug_options[:2]:
+            for loc_s in loc_options:
+                u = f"https://www.zomato.com/{c_sl}/{pb_slugs[0]}-{loc_s}/order"
+                if u not in seen_gen_urls:
+                    seen_gen_urls.add(u)
+                    general_outlets.append({
+                        "url": u,
+                        "name": pb_name,
+                        "lat": None,
+                        "lng": None,
+                        "from_local": True,
+                        "is_peer": True,
+                    })
 
     def url_locality_rank(url_str: str) -> int:
         slug_body = _extract_zomato_rest_slug(url_str)
@@ -1248,7 +1197,7 @@ def _fetch_zomato_sync(
             "dist_km": dist_km,
         }
 
-    # Step 3: Target Brand Lookup (Open + Nearest GPS within 8 km)
+    # Step 3: Target Brand Lookup (Emit top 5 dish variants from the best nearest outlet for Pairwise/AI matching)
     if brand:
         b_variants = _brand_slug_variants(brand)
         candidate_objs = []
@@ -1277,7 +1226,7 @@ def _fetch_zomato_sync(
         with ThreadPoolExecutor(max_workers=6) as pool:
             fetched_list = list(pool.map(fetch_outlet_menu, ordered_urls))
 
-        valid_picks = []
+        valid_outlets = []
         for res in fetched_list:
             store_url = res["url"]
             all_dishes = res["dishes"]
@@ -1300,9 +1249,6 @@ def _fetch_zomato_sync(
                 continue
 
             matches.sort(key=lambda x: dish_rank_key(x["name"], dish, x["price"]))
-            best = matches[0]
-            exact_name = clean_name(best["name"])
-
             loc_rank = url_locality_rank(store_url)
             loc_label = meta.get("locality") or ""
             if not loc_label:
@@ -1315,29 +1261,37 @@ def _fetch_zomato_sync(
             base_brand = actual_name or format_brand_display(brand)
             disp_brand = format_rest_with_locality(base_brand, loc_label)
 
-            valid_picks.append({
+            valid_outlets.append({
                 "rank": (0 if is_open else 1, 1 if is_blocked else 0, round(dist_km, 1), loc_rank),
-                "item": {
+                "disp_brand": disp_brand,
+                "dist_km": dist_km,
+                "is_open": is_open,
+                "store_url": store_url,
+                "matches": matches[:5],
+            })
+
+        if valid_outlets:
+            valid_outlets.sort(key=lambda p: p["rank"])
+            chosen = valid_outlets[0]
+            for best in chosen["matches"]:
+                exact_name = clean_name(best["name"])
+                items.append({
                     "app": "Zomato",
-                    "restaurant": disp_brand,
+                    "query_dish": dish,
+                    "restaurant": chosen["disp_brand"],
                     "dish_name": exact_name,
                     "base_price": best["price"],
                     "delivery_fee": 40,
                     "packaging_fee": 20,
                     "platform_fee": 10,
                     "discount": 0,
-                    "distance_km": dist_km,
-                    "is_open": is_open,
-                    "url": build_zomato_order_url(store_url, exact_name),
-                },
-            })
-
-        if valid_picks:
-            valid_picks.sort(key=lambda p: p["rank"])
-            items.append(valid_picks[0]["item"])
+                    "distance_km": chosen["dist_km"],
+                    "is_open": chosen["is_open"],
+                    "url": build_zomato_order_url(chosen["store_url"], exact_name),
+                })
 
     # Step 4: Other Local Zomato Restaurants (within 8 km)
-    if not is_exclusive and general_outlets:
+    if general_outlets:
         peer_list = [o for o in general_outlets if o.get("is_peer")]
         organic_list = [o for o in general_outlets if not o.get("is_peer")]
         organic_list.sort(key=outlet_proximity_score)
@@ -1394,6 +1348,7 @@ def _fetch_zomato_sync(
                     final_title = format_rest_with_locality(final_title, loc_label)
                     items.append({
                         "app": "Zomato",
+                        "query_dish": dish,
                         "restaurant": final_title,
                         "dish_name": best["name"],
                         "base_price": best["price"],
