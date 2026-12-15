@@ -27,11 +27,29 @@ ZOMATO_CITY_IDS = {
     "puducherry": 37, "surat": 38, "varanasi": 39, "patna": 40,
 }
 
-# Only minimal universal linguistic stopwords (no dish/flavor hardcoding!)
+TOWN_SPELLING_ALIASES = {
+    "umargam": ["umbergaon", "umergaon"],
+    "umbergaon": ["umargam", "umergaon"],
+    "umergaon": ["umargam", "umbergaon"],
+    "bengaluru": ["bangalore"],
+    "bangalore": ["bengaluru"],
+    "gurugram": ["gurgaon"],
+    "gurgaon": ["gurugram"],
+    "vadodara": ["baroda"],
+    "baroda": ["vadodara"],
+    "mysuru": ["mysore"],
+    "mysore": ["mysuru"],
+    "mangaluru": ["mangalore"],
+    "mangalore": ["mangaluru"],
+    "belagavi": ["belgaum"],
+    "belgaum": ["belagavi"],
+    "kochi": ["cochin"],
+    "puducherry": ["pondicherry"],
+}
+
 STOPWORDS = {"and", "the", "for", "with", "of", "in", "on", "to", "a", "an", "by"}
 NON_VEG_WORDS = {"chicken", "mutton", "egg", "fish", "prawn", "meat", "keema", "pepperoni", "sausage", "bacon", "ham", "nonveg"}
 
-# Universal regex patterns for multi-packs & combos (no brittle dish lists)
 MULTIPACK_RE = re.compile(
     r"(?:^\s*\d+\s+[a-z]|\b\d+\s*(?:x|pcs?|pieces?|pack|packs|set|nos?)\b|\b(?:pack|set|buy|get)\s+\d+|\+|&|\b(?:combo|meal|feast|bucket|platter|hamper|party|duo|trio|doubles|box\s+of)\b)",
     flags=re.I,
@@ -72,6 +90,37 @@ def clean_name(text: str) -> str:
     return text.rstrip(".,- ")
 
 
+def _sanitize_city_slug(raw_slug: str, brand: str = "") -> str:
+    """Strips brand suffixes that Swiggy sometimes attaches to small-town slugs (e.g. 'umergaon-dominos' -> 'umergaon')."""
+    s = re.sub(r"[^a-z0-9-]+", "-", (raw_slug or "").lower().strip()).strip("-")
+    if not s:
+        return ""
+    s = re.sub(
+        r"-(dominos|domino|kfc|mcdonalds|mcd|burger-king|pizza-hut|subway|la-pinoz|wow-momo|behrouz|starbucks|delivery|store|outlet)$",
+        "",
+        s,
+    ).strip("-")
+    if brand:
+        b_tok = re.sub(r"[^a-z0-9]+", "-", brand.lower().strip()).strip("-").split("-")[0]
+        if len(b_tok) >= 4 and s.endswith("-" + b_tok):
+            s = s[: -(len(b_tok) + 1)].strip("-")
+    return s
+
+
+def _expand_town_spellings(slug_list: list) -> list:
+    out = []
+    for s in slug_list:
+        clean = re.sub(r"[^a-z0-9-]+", "-", (s or "").lower().strip()).strip("-")
+        if not clean:
+            continue
+        if clean not in out:
+            out.append(clean)
+        for alias in TOWN_SPELLING_ALIASES.get(clean, []):
+            if alias not in out:
+                out.append(alias)
+    return out
+
+
 def format_rest_with_locality(rest_name: str, locality: str) -> str:
     r = clean_name(rest_name)
     loc = clean_name(locality)
@@ -98,12 +147,14 @@ def clean_highlight_phrase(dish_name: str) -> str:
 
 
 def append_text_highlight(url: str, dish_name: str) -> str:
-    exact = re.sub(r"\s+", " ", (dish_name or "")).strip().rstrip(".,- ")
-    phrase = exact or clean_highlight_phrase(dish_name)
+    phrase = clean_highlight_phrase(dish_name)
+    words = phrase.split()
+    if len(words) > 4:
+        phrase = " ".join(words[:4])
     if not phrase or not url:
         return url
     base = url.split("#")[0]
-    encoded = urllib.parse.quote(phrase).replace("-", "%2D")
+    encoded = urllib.parse.quote(phrase, safe="").replace("-", "%2D")
     return f"{base}#:~:text={encoded}"
 
 
@@ -133,15 +184,10 @@ def _stem(word: str) -> str:
 
 def _meaningful_tokens(text: str) -> list:
     raw = re.sub(r"[^a-z0-9\s]", " ", (text or "").lower()).split()
-    out = []
-    for w in raw:
-        if len(w) >= 2 and w not in STOPWORDS:
-            out.append(w)
-    return out
+    return [w for w in raw if len(w) >= 2 and w not in STOPWORDS]
 
 
 def _word_matches_list(q_word: str, dish_tokens: list) -> float:
-    """Returns 1.0 for exact/stem match, 0.78-0.95 for phonetic/typo match (e.g. peri <-> piri), else 0.0."""
     qs = _stem(q_word)
     best = 0.0
     for dt in dish_tokens:
@@ -166,13 +212,10 @@ def _is_multipack_or_combo(dish_name: str, user_query: str) -> bool:
 def _violates_veg_preference(dish_name: str, user_query: str) -> bool:
     q_tokens = set(_meaningful_tokens(user_query))
     d_tokens = set(_meaningful_tokens(dish_name))
-    if not (q_tokens & NON_VEG_WORDS) and (d_tokens & NON_VEG_WORDS):
-        return True
-    return False
+    return bool(not (q_tokens & NON_VEG_WORDS) and (d_tokens & NON_VEG_WORDS))
 
 
 def compute_query_coverage(dish_name: str, user_query: str) -> tuple:
-    """Returns (coverage_ratio, matched_words, total_unique_query_words)."""
     q_tokens = list(dict.fromkeys(_meaningful_tokens(user_query)))
     d_tokens = _meaningful_tokens(dish_name)
     if not q_tokens or not d_tokens:
@@ -189,7 +232,6 @@ def compute_query_coverage(dish_name: str, user_query: str) -> tuple:
 
 
 def filter_matching_dishes(dishes: list, user_query: str, name_key: str = "name") -> list:
-    """Zero-hardcoding tiered filter: prefers 100% query coverage & non-combo, gracefully falls back if needed."""
     q_tokens = list(dict.fromkeys(_meaningful_tokens(user_query)))
     if not q_tokens:
         return dishes
@@ -205,14 +247,12 @@ def filter_matching_dishes(dishes: list, user_query: str, name_key: str = "name"
         cov, matched, total = compute_query_coverage(dname, user_query)
         is_combo = _is_multipack_or_combo(dname, user_query)
 
-        # Require full token match when query has 2+ distinct words (e.g. "Peri Peri Fries" -> needs peri + fries)
         if matched == total and cov >= 0.75:
             if not is_combo:
                 tier_exact_single.append(d)
             else:
                 tier_exact_any.append(d)
         elif total >= 2 and matched >= max(1, total - 1) and cov >= 0.55 and not is_combo:
-            # Keep partial single-item matches as fallback ONLY if no exact matches exist
             tier_partial_single.append(d)
 
     if tier_exact_single:
@@ -232,7 +272,6 @@ def dish_rank_key(dish_name: str, user_query: str, price: float, dist_km: float 
     sim = SequenceMatcher(None, d_clean, q_clean).ratio()
     extra_words = abs(len(_meaningful_tokens(d_clean)) - len(_meaningful_tokens(q_clean)))
 
-    # Priority: Open -> Non-combo -> Missing words -> High coverage -> String similarity -> Nearest GPS -> Compactness -> Price
     return (
         0 if is_open else 1,
         is_combo,
@@ -262,7 +301,7 @@ def _extract_zomato_rest_slug(store_url: str) -> str:
 
 def _resolve_initial_zomato_city_slug(location: str, live_cities: list = None, lat=None, lng=None) -> str:
     if live_cities:
-        first_c = re.sub(r"[^a-z0-9]+", "-", live_cities[0].lower().strip()).strip("-")
+        first_c = _sanitize_city_slug(live_cities[0])
         if first_c:
             if first_c in ("bengaluru", "bangalore"):
                 return "bangalore"
@@ -281,7 +320,7 @@ def _resolve_initial_zomato_city_slug(location: str, live_cities: list = None, l
         return "bangalore"
     if low in ("delhi", "new delhi", "noida", "gurgaon", "gurugram", "faridabad", "ghaziabad"):
         return "ncr"
-    return re.sub(r"[^a-z0-9]+", "-", low).strip("-")
+    return _sanitize_city_slug(low)
 
 
 def _make_opener(extra_cookies: dict = None):
@@ -340,7 +379,7 @@ def _expand_area_text_to_slugs(text: str) -> list:
         if base_no_dir and base_no_dir != " ".join(words):
             push(base_no_dir.replace(" ", "-"))
 
-    return out
+    return _expand_town_spellings(out)
 
 
 # ---------------- 1. SWIGGY ALL-INDIA LIVE ENGINE ----------------
@@ -415,11 +454,28 @@ def _is_swiggy_rest_in_range(rest_info: dict, dist_km: float) -> bool:
     return True
 
 
-def _record_swiggy_city(rest_info: dict, city_counter: Counter):
+def _record_swiggy_city(rest_info: dict, city_counter: Counter, brand: str = ""):
     slugs = rest_info.get("slugs") if isinstance(rest_info.get("slugs"), dict) else {}
-    c_slug = (slugs.get("city") or "").strip().lower()
+    c_slug = _sanitize_city_slug(slugs.get("city") or "", brand)
     if c_slug and len(c_slug) >= 3:
         city_counter[c_slug] += 1
+
+
+def _resolve_display_locality(rest_info: dict, user_location: str = "", user_area: str = "") -> str:
+    area_name = clean_name(rest_info.get("areaName") or "")
+    loc_name = clean_name(rest_info.get("locality") or "")
+    raw_loc = area_name or loc_name
+    if not raw_loc:
+        return clean_name(user_location)
+
+    loc_low = raw_loc.lower()
+    if user_location and loc_low not in user_area.lower() and loc_low != user_location.lower():
+        for seg in (user_area or "").split(","):
+            seg_c = clean_name(seg)
+            if seg_c and not any(w in seg_c.lower() for w in ("road", "school", "college", "station", "marg")):
+                return seg_c
+        return clean_name(user_location)
+    return raw_loc
 
 
 def extract_swiggy_candidates(
@@ -430,6 +486,9 @@ def extract_swiggy_candidates(
     raw_city_slug: str,
     user_lat=None,
     user_lng=None,
+    user_location: str = "",
+    user_area: str = "",
+    brand: str = "",
     current_rest=None,
 ):
     if isinstance(obj, dict):
@@ -453,16 +512,12 @@ def extract_swiggy_candidates(
                         return
 
                     is_open = _swiggy_is_open(rest_info)
-                    _record_swiggy_city(rest_info, city_counter)
-                    area_name = clean_name(rest_info.get("areaName") or "")
-                    loc_name = clean_name(rest_info.get("locality") or "")
-                    if area_name and len(area_name) >= 3:
-                        area_counter[area_name] += 1
-                    elif loc_name and len(loc_name) >= 3:
-                        area_counter[loc_name] += 1
+                    _record_swiggy_city(rest_info, city_counter, brand)
+                    locality = _resolve_display_locality(rest_info, user_location, user_area)
+                    if locality and len(locality) >= 3:
+                        area_counter[locality] += 1
 
                     dish_clean = clean_name(info.get("name"))
-                    locality = area_name or loc_name
                     rest_name = clean_name(rest_info.get("name", "Swiggy Restaurant"))
                     display_rest = format_rest_with_locality(rest_name, locality)
 
@@ -479,13 +534,19 @@ def extract_swiggy_candidates(
                     return
 
         for v in obj.values():
-            extract_swiggy_candidates(v, candidates, area_counter, city_counter, raw_city_slug, user_lat, user_lng, current_rest)
+            extract_swiggy_candidates(
+                v, candidates, area_counter, city_counter, raw_city_slug,
+                user_lat, user_lng, user_location, user_area, brand, current_rest
+            )
     elif isinstance(obj, list):
         for item in obj:
-            extract_swiggy_candidates(item, candidates, area_counter, city_counter, raw_city_slug, user_lat, user_lng, current_rest)
+            extract_swiggy_candidates(
+                item, candidates, area_counter, city_counter, raw_city_slug,
+                user_lat, user_lng, user_location, user_area, brand, current_rest
+            )
 
 
-def extract_swiggy_restaurants(obj, out_list: list, seen_ids: set, area_counter: Counter, city_counter: Counter, user_lat=None, user_lng=None):
+def extract_swiggy_restaurants(obj, out_list: list, seen_ids: set, area_counter: Counter, city_counter: Counter, user_lat=None, user_lng=None, brand: str = ""):
     if isinstance(obj, dict):
         info = obj.get("info")
         if isinstance(info, dict) and info.get("id") and info.get("name") and (info.get("cuisines") or info.get("avgRating")):
@@ -494,7 +555,7 @@ def extract_swiggy_restaurants(obj, out_list: list, seen_ids: set, area_counter:
                 dist_km = _swiggy_rest_distance(info, user_lat, user_lng)
                 if _is_swiggy_rest_in_range(info, dist_km):
                     seen_ids.add(rid)
-                    _record_swiggy_city(info, city_counter)
+                    _record_swiggy_city(info, city_counter, brand)
                     area_name = clean_name(info.get("areaName") or "")
                     if area_name and len(area_name) >= 3:
                         area_counter[area_name] += 1
@@ -505,10 +566,10 @@ def extract_swiggy_restaurants(obj, out_list: list, seen_ids: set, area_counter:
                         "is_open": _swiggy_is_open(info),
                     })
         for v in obj.values():
-            extract_swiggy_restaurants(v, out_list, seen_ids, area_counter, city_counter, user_lat, user_lng)
+            extract_swiggy_restaurants(v, out_list, seen_ids, area_counter, city_counter, user_lat, user_lng, brand)
     elif isinstance(obj, list):
         for item in obj:
-            extract_swiggy_restaurants(item, out_list, seen_ids, area_counter, city_counter, user_lat, user_lng)
+            extract_swiggy_restaurants(item, out_list, seen_ids, area_counter, city_counter, user_lat, user_lng, brand)
 
 
 def extract_swiggy_menu_dishes(obj, dishes: list, seen: set):
@@ -539,7 +600,6 @@ def pick_swiggy_items(candidates: list, dish: str, brand: str = "", limit: int =
     selected = []
     seen_brands = set()
 
-    # For target brand, emit up to 5 top dish variants so matcher.py can do exact Pairwise / AI matching!
     if brand.strip():
         brand_pool = [
             c for c in valid_pool
@@ -605,7 +665,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
     seen_keys = set()
     area_counter = Counter()
     city_counter = Counter()
-    raw_city_slug = re.sub(r"[^a-z0-9]+", "-", (location or "").lower().strip()).strip("-")
+    raw_city_slug = _sanitize_city_slug(location, brand)
 
     loc_cookie = urllib.parse.quote(json.dumps({
         "lat": lat, "lng": lng,
@@ -662,7 +722,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
         data_b = call_search(get_short_brand_query(brand, dish), tab="DISH")
         if data_b and not is_swiggy_unserviceable(data_b):
             cand_b = []
-            extract_swiggy_candidates(data_b, cand_b, area_counter, city_counter, raw_city_slug, lat, lng)
+            extract_swiggy_candidates(data_b, cand_b, area_counter, city_counter, raw_city_slug, lat, lng, location, area, brand)
             picked_b = pick_swiggy_items(cand_b, dish, brand=brand, limit=4)
             add_items(picked_b)
             has_target_brand = any(brands_are_same(it["restaurant"], brand) for it in results)
@@ -671,7 +731,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
             data_r = call_search(brand, tab="RESTAURANT")
             if data_r and not is_swiggy_unserviceable(data_r):
                 rests = []
-                extract_swiggy_restaurants(data_r, rests, set(), area_counter, city_counter, lat, lng)
+                extract_swiggy_restaurants(data_r, rests, set(), area_counter, city_counter, lat, lng, brand)
                 matching_rests = [r for r in rests if brands_are_same(r["info"].get("name", ""), brand)]
                 matching_rests.sort(key=lambda r: (0 if r["is_open"] else 1, r["distance_km"]))
 
@@ -690,7 +750,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
                     if matches:
                         matches.sort(key=lambda x: dish_rank_key(x["name"], dish, x["price"]))
                         r_info = r_obj["info"]
-                        locality = clean_name(r_info.get("areaName") or r_info.get("locality") or "")
+                        locality = _resolve_display_locality(r_info, location, area)
                         r_name = clean_name(r_info.get("name", format_brand_display(brand)))
                         disp_rest = format_rest_with_locality(r_name, locality)
                         batch = []
@@ -716,11 +776,11 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
     data_g = call_search(dish, tab="DISH")
     if data_g and not is_swiggy_unserviceable(data_g):
         cand_g = []
-        extract_swiggy_candidates(data_g, cand_g, area_counter, city_counter, raw_city_slug, lat, lng)
+        extract_swiggy_candidates(data_g, cand_g, area_counter, city_counter, raw_city_slug, lat, lng, location, area, brand)
         add_items(pick_swiggy_items(cand_g, dish, brand=brand, limit=8))
 
     top_areas = [name for name, _ in area_counter.most_common(6)]
-    top_cities = [c for c, _ in city_counter.most_common(3)]
+    top_cities = _expand_town_spellings([c for c, _ in city_counter.most_common(3)])
     return results, top_areas, top_cities
 
 
@@ -747,17 +807,17 @@ def _build_dynamic_locality_slugs(target_areas: list, live_areas: list, live_cit
     for la in (live_areas or []):
         push_many(la)
 
-    for lc in (live_cities or []):
-        push_raw(f"{lc}-locality")
-        push_raw(lc)
-
     if location:
         push_many(location)
-        loc_s = re.sub(r"[^a-z0-9]+", "-", location.lower().strip()).strip("-")
-        if loc_s:
+        for loc_s in _expand_town_spellings([_sanitize_city_slug(location)]):
+            push_raw(loc_s)
             push_raw(f"{loc_s}-locality")
 
-    return slugs[:10]
+    for lc in (live_cities or []):
+        push_raw(lc)
+        push_raw(f"{lc}-locality")
+
+    return slugs[:12]
 
 
 def _brand_slug_variants(brand: str) -> list:
@@ -1033,6 +1093,7 @@ def _fetch_zomato_sync(
     city_id = ZOMATO_CITY_IDS.get(city_slug)
     entity_id = city_id
     entity_type = "city"
+    gps_sub_slug = ""
 
     loc_queries = []
     if lat is not None and lng is not None:
@@ -1062,18 +1123,22 @@ def _fetch_zomato_sync(
                         if parts and parts[0]:
                             city_slug = parts[0].lower()
                         if len(parts) >= 2 and parts[1] not in ("delivery", "restaurants"):
-                            sub_slug = parts[1].replace("-restaurants", "")
-                            if sub_slug and sub_slug not in locality_slugs:
-                                locality_slugs.insert(1 if target_areas else 0, sub_slug)
+                            gps_sub_slug = parts[1].replace("-restaurants", "").lower()
+                            for sp in _expand_town_spellings([gps_sub_slug]):
+                                if sp and sp not in locality_slugs:
+                                    locality_slugs.insert(0, sp)
                     break
             except Exception:
                 pass
 
-    city_slug_options = [city_slug]
+    raw_city_candidates = [city_slug]
+    if gps_sub_slug:
+        raw_city_candidates.append(gps_sub_slug)
+    if location:
+        raw_city_candidates.append(_sanitize_city_slug(location, brand))
     for lc in (live_cities or []):
-        lc_clean = re.sub(r"[^a-z0-9]+", "-", lc.lower().strip()).strip("-")
-        if lc_clean and lc_clean not in city_slug_options:
-            city_slug_options.append(lc_clean)
+        raw_city_candidates.append(_sanitize_city_slug(lc, brand))
+    city_slug_options = _expand_town_spellings(raw_city_candidates)[:4]
 
     top_loc_text = locality_slugs[0].replace("-", " ") if locality_slugs else location
 
@@ -1140,7 +1205,7 @@ def _fetch_zomato_sync(
         if not pb_slugs:
             continue
         loc_options = _expand_area_text_to_slugs(pb_loc)[:2] or locality_slugs[:2]
-        for c_sl in city_slug_options[:2]:
+        for c_sl in city_slug_options[:3]:
             for loc_s in loc_options:
                 u = f"https://www.zomato.com/{c_sl}/{pb_slugs[0]}-{loc_s}/order"
                 if u not in seen_gen_urls:
@@ -1197,14 +1262,14 @@ def _fetch_zomato_sync(
             "dist_km": dist_km,
         }
 
-    # Step 3: Target Brand Lookup (Emit top 5 dish variants from the best nearest outlet for Pairwise/AI matching)
+    # Step 3: Target Brand Lookup
     if brand:
         b_variants = _brand_slug_variants(brand)
         candidate_objs = []
         seen_c = set()
 
-        for suffix in ("", "-1", "-2"):
-            for c_sl in city_slug_options[:2]:
+        for suffix in ("", "-1"):
+            for c_sl in city_slug_options[:4]:
                 for loc_s in locality_slugs[:8]:
                     for bv in b_variants:
                         u = f"https://www.zomato.com/{c_sl}/{bv}{suffix}-{loc_s}/order"
@@ -1221,9 +1286,9 @@ def _fetch_zomato_sync(
                 candidate_objs.append(o)
 
         candidate_objs.sort(key=outlet_proximity_score)
-        ordered_urls = [c["url"] for c in candidate_objs[:12]]
+        ordered_urls = [c["url"] for c in candidate_objs[:14]]
 
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=7) as pool:
             fetched_list = list(pool.map(fetch_outlet_menu, ordered_urls))
 
         valid_outlets = []
