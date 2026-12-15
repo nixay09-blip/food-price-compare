@@ -257,11 +257,6 @@
         const RENDER_BACKEND = "https://food-price-compare-237l.onrender.com";
         const API_BASE = window.location.hostname.endsWith("vercel.app") ? RENDER_BACKEND : "";
 
-        const APP_PACKAGES = {
-            Swiggy: "in.swiggy.android",
-            Zomato: "com.application.zomato"
-        };
-
         const APP_COUPONS = {
             Swiggy: ["SWIGGYIT", "TRYNEW"],
             Zomato: ["TRYNEW", "WELCOME50"]
@@ -758,16 +753,8 @@
 
         els.gpsBtn.addEventListener("click", detectGPSLocation);
 
-        // ---------- SMART MOBILE DEEP LINK ----------
+        // ---------- DIRECT HIGHLIGHT LINK ----------
         function buildSmartHref(appName, webUrl) {
-            const cleanWeb = (webUrl || "").split("#")[0];
-            const isAndroid = /Android/i.test(navigator.userAgent);
-            const pkg = APP_PACKAGES[appName];
-            if (isAndroid && pkg && cleanWeb.startsWith("https://")) {
-                const withoutScheme = cleanWeb.replace(/^https?:\/\//, "");
-                const fallback = encodeURIComponent(cleanWeb);
-                return `intent://${withoutScheme}#Intent;scheme=https;package=${pkg};S.browser_fallback_url=${fallback};end`;
-            }
             return webUrl;
         }
 
@@ -1265,7 +1252,7 @@
                     if (!item) {
                         const fallbackWeb = appName === "Swiggy"
                             ? `https://www.swiggy.com/search?query=${encodedQ}`
-                            : `https://www.zomato.com/${citySlug}/delivery?q=${encodedQ}`;
+                            : `https://www.zomato.com/${citySlug}/restaurants?category=2&context=delivery&q=${encodedQ}`;
                         return `
                             <div class="battle-card muted-card">
                                 <span class="app-label"><span class="dot ${dotClass}"></span>${appName}</span>
@@ -1444,14 +1431,10 @@
 
             const link = e.target.closest(".order-link");
             if (!link) return;
-            const appName = link.dataset.orderApp || "";
             const cleanDish = (link.dataset.orderDish || "").replace(/\s*\(Menu Est\.\)/i, "").trim();
-            const activeArea = (state.lastData?.area || els.city.value || "").trim();
 
-            if (appName === "Zomato" && cleanDish) {
-                copyText(cleanDish, `Dish copied! Zomato pe Search dabao & Paste karo 📋`, 4500);
-            } else if (appName === "Swiggy" && activeArea) {
-                copyText(activeArea, `Address "${activeArea}" copied! Agar Swiggy pe purana area dikhe toh upar Paste karo 📍`, 5000);
+            if (cleanDish) {
+                copyText(cleanDish, `"${cleanDish}" copied! Highlight miss ho toh Ctrl+F karke Paste karo 📋`, 4500);
             }
         });
     </script>
