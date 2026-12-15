@@ -1101,7 +1101,7 @@
             const steps = [
                 `Finding nearest open Swiggy outlets to ${rawArea}...`,
                 `Finding nearest open Zomato outlets to ${rawArea}...`,
-                "Calculating final bill breakdown..."
+                "Matching exact dish variants & calculating bills..."
             ];
             let idx = 0;
             els.loadingText.textContent = steps[0];
@@ -1238,18 +1238,24 @@
                     const cheapest = availableOpts[0];
                     const costliest = availableOpts[availableOpts.length - 1];
                     const diff = Math.round(costliest.calc_final - cheapest.calc_final);
+                    const isSameDishPair = availableOpts.every(o => o.same_dish_pair !== false);
+
                     if (cheapest.is_open !== false && costliest.is_open === false) {
                         savingsBanner = `<div class="save-pill">OPEN NOW ON ${cheapest.app.toUpperCase()}</div>`;
                     } else if (diff > 0 && cheapest.is_open !== false) {
-                        savingsBanner = `<div class="save-pill">SAVE ₹${diff} ON ${cheapest.app.toUpperCase()}</div>`;
+                        savingsBanner = isSameDishPair
+                            ? `<div class="save-pill">SAVE ₹${diff} ON ${cheapest.app.toUpperCase()}</div>`
+                            : `<div class="save-pill">₹${diff} LOWER ON ${cheapest.app.toUpperCase()}</div>`;
                     } else if (cheapest.is_open !== false) {
                         savingsBanner = `<div class="save-pill neutral-pill">IDENTICAL FINAL PRICE</div>`;
                     }
 
                     const baseSorted = [...availableOpts].sort((a, b) => a.item_subtotal - b.item_subtotal);
                     const baseDiff = Math.round(baseSorted[baseSorted.length - 1].item_subtotal - baseSorted[0].item_subtotal);
-                    if (baseDiff >= 10) {
+                    if (isSameDishPair && baseDiff >= 10) {
                         alerts.push(`<strong>Menu Markup Detected:</strong> Base item price is ₹${baseDiff} higher on ${baseSorted[baseSorted.length - 1].app} before delivery and taxes.`);
+                    } else if (!isSameDishPair) {
+                        alerts.push(`<strong>Variant Note:</strong> Exact same size/variant wasn't listed on both apps — showing closest available options.`);
                     }
                 }
 
@@ -1271,7 +1277,6 @@
                         `;
                     }
                     const isClosed = item.is_open === false;
-                    // Never show "Lowest" tag on a closed outlet
                     const isWinner = Boolean(bestOpt && item.app === bestOpt.app && !isClosed);
                     return `
                         <div class="battle-card ${isWinner ? 'winner-battle' : ''} ${isClosed ? 'is-closed-item' : ''}">
