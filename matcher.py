@@ -1,5 +1,11 @@
 from difflib import SequenceMatcher
+import json
+import os
 import re
+import urllib.parse
+import urllib.request
+
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
 GENERIC_WORDS = {
     "restaurant", "restaurants", "cafe", "kitchen", "india", "pure", "veg",
@@ -89,6 +95,12 @@ BRAND_ALIASES = {
     "jumboking burgers": "jumboking",
 }
 
+SIZE_MAP = {
+    "r": "regular", "reg": "regular", "regular": "regular", "small": "regular", "s": "regular",
+    "m": "medium", "med": "medium", "medium": "medium",
+    "l": "large", "lrg": "large", "large": "large", "big": "large",
+}
+
 
 def strip_locality_tag(name: str) -> str:
     s = re.sub(r"\(.*?\)|\[.*?\]", " ", name or "")
@@ -167,6 +179,117 @@ def matches_target_brand(restaurant_name: str, target_brand: str) -> bool:
     return brands_are_same(restaurant_name, target_brand)
 
 
+# ---------------- SMART PAIRWISE & GEMINI AI DISH MATCHER ----------------
+def _extract_size_tag(dish_name: str) -> str:
+    tokens = re.findall(r"[a-z]+", (dish_name or "").lower())
+    for t in tokens:
+        if t in SIZE_MAP:
+            return SIZE_MAP[t]
+    return ""
+
+
+def _dish_pair_similarity(dish_a: str, dish_b: str) -> float:
+    a_clean = re.sub(r"[^a-z0-9\s]", " ", (dish_a or "").lower()).strip()
+    b_clean = re.sub(r"[^a-z0-9\s]", " ", (dish_b or "").lower()).strip()
+    if not a_clean or not b_clean:
+        return 0.0
+
+    # Penalize size mismatch (e.g. Regular vs Large) or leading count mismatch (e.g. "2 Fries" vs "Fries")
+    size_a, size_b = _extract_size_tag(dish_a), _extract_size_tag(dish_b)
+    size_penalty = 0.25 if (size_a and size_b and size_a != size_b) else 0.0
+
+    num_a = re.findall(r"^\s*(\d+)\b", a_clean)
+    num_b = re.findall(r"^\s*(\d+)\b", b_clean)
+    qty_penalty = 0.35 if (num_a != num_b) else 0.0
+
+    ratio = SequenceMatcher(None, a_clean, b_clean).ratio()
+    return max(0.0, ratio - size_penalty - qty_penalty)
+
+
+def _gemini_pick_best_pair(query_dish: str, swiggy_opts: list, zomato_opts: list):
+    """Uses Gemini Flash (if GEMINI_API_KEY is set in Render) to pick the exact same dish+size pair."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key or not swiggy_opts or not zomato_opts:
+        return None
+
+    try:
+        s_list = [{"idx": i, "name": o["dish_name"], "price": o["base_price"]} for i, o in enumerate(swiggy_opts[:5])]
+        z_list = [{"idx": i, "name": o["dish_name"], "price": o["base_price"]} for i, o in enumerate(zomato_opts[:5])]
+
+        prompt = (
+            f'User searched for dish: "{query_dish}". '
+            f'Pick the single best matching pair (same dish & same size/quantity, avoid combos/2-packs unless asked) '
+            f'from Swiggy={json.dumps(s_list)} and Zomato={json.dumps(z_list)}. '
+            f'Return ONLY valid JSON: {{"swiggy_idx": 0, "zomato_idx": 0, "same_dish": true}}'
+        )
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={urllib.parse.quote(api_key)}"
+        payload = json.dumps({
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+        }).encode("utf-8")
+
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(text)
+        si = int(parsed.get("swiggy_idx", 0))
+        zi = int(parsed.get("zomato_idx", 0))
+        same_dish = bool(parsed.get("same_dish", False))
+        if 0 <= si < len(swiggy_opts) and 0 <= zi < len(zomato_opts):
+            return swiggy_opts[si], zomato_opts[zi], same_dish
+    except Exception as e:
+        print("Gemini matcher fallback to pairwise math:", e)
+    return None
+
+
+def _pick_best_target_pair(swiggy_opts: list, zomato_opts: list) -> list:
+    """Picks the best Swiggy & Zomato pair for the target brand using Gemini AI or Pairwise Fuzzy Math."""
+    if not swiggy_opts and not zomato_opts:
+        return []
+    if swiggy_opts and not zomato_opts:
+        return [swiggy_opts[0]]
+    if zomato_opts and not swiggy_opts:
+        return [zomato_opts[0]]
+
+    query_dish = swiggy_opts[0].get("query_dish") or zomato_opts[0].get("query_dish") or ""
+
+    # 1. Try Gemini AI Reranker first (if key is configured)
+    ai_pick = _gemini_pick_best_pair(query_dish, swiggy_opts, zomato_opts)
+    if ai_pick:
+        s_best, z_best, same_dish = ai_pick
+        s_best = {**s_best, "same_dish_pair": same_dish}
+        z_best = {**z_best, "same_dish_pair": same_dish}
+        return sorted([s_best, z_best], key=lambda x: (0 if x["is_open"] else 1, x["final_price"]))
+
+    # 2. Zero-hardcoding Pairwise Math Fallback
+    best_pair = (swiggy_opts[0], zomato_opts[0])
+    best_score = -1.0
+
+    for si, s in enumerate(swiggy_opts[:5]):
+        for zi, z in enumerate(zomato_opts[:5]):
+            sim = _dish_pair_similarity(s["dish_name"], z["dish_name"])
+            # Slight preference for higher-ranked query matches (smaller si, zi)
+            rank_bonus = max(0.0, 0.12 - (si + zi) * 0.02)
+            total_score = sim + rank_bonus
+            if total_score > best_score:
+                best_score = total_score
+                best_pair = (s, z)
+
+    s_best, z_best = best_pair
+    is_same = _dish_pair_similarity(s_best["dish_name"], z_best["dish_name"]) >= 0.72
+    s_best = {**s_best, "same_dish_pair": is_same}
+    z_best = {**z_best, "same_dish_pair": is_same}
+    return sorted([s_best, z_best], key=lambda x: (0 if x["is_open"] else 1, x["final_price"]))
+
+
 def enrich_item(raw: dict) -> dict:
     base_price = round(float(raw.get("base_price") or 0), 2)
     delivery_fee = round(float(raw.get("delivery_fee") if raw.get("delivery_fee") is not None else 35), 2)
@@ -179,6 +302,7 @@ def enrich_item(raw: dict) -> dict:
 
     return {
         "app": raw.get("app", "Swiggy"),
+        "query_dish": raw.get("query_dish", ""),
         "restaurant": raw.get("restaurant", "Restaurant"),
         "dish_name": raw.get("dish_name", ""),
         "base_price": base_price,
@@ -190,12 +314,12 @@ def enrich_item(raw: dict) -> dict:
         "final_price": final_price,
         "distance_km": round(dist_km, 2),
         "is_open": bool(raw.get("is_open", True)),
+        "same_dish_pair": True,
         "url": raw.get("url", ""),
     }
 
 
 def _slot_priority(item: dict) -> tuple:
-    """Open outlets ALWAYS beat closed ones; then nearest GPS distance; then lowest bill."""
     return (0 if item.get("is_open", True) else 1, round(item.get("distance_km", 99.0), 1), item["final_price"])
 
 
@@ -217,15 +341,12 @@ def _dedupe_per_app_and_brand(items: list) -> list:
         if slot not in best_map or _slot_priority(item) < _slot_priority(best_map[slot]):
             best_map[slot] = item
 
-    # Open options first, then lowest final price
     return sorted(best_map.values(), key=lambda x: (0 if x["is_open"] else 1, x["final_price"], x["base_price"]))
 
 
 def calculate_best_deal(raw_results: list, target_brand: str = "") -> dict:
     enriched = [enrich_item(r) for r in (raw_results or []) if isinstance(r, dict) and (r.get("base_price") or 0) > 0]
-    all_options = _dedupe_per_app_and_brand(enriched)
-
-    if not all_options:
+    if not enriched:
         return {
             "all_options": [],
             "best_overall": None,
@@ -234,29 +355,33 @@ def calculate_best_deal(raw_results: list, target_brand: str = "") -> dict:
             "other_options": [],
         }
 
-    best_overall = all_options[0]
     target_brand_clean = (target_brand or "").strip()
-
     target_brand_options = []
-    other_options = []
+    non_target_raw = []
 
     if target_brand_clean:
-        per_app_target = {}
-        for opt in all_options:
+        swiggy_targets = []
+        zomato_targets = []
+        for opt in enriched:
             if matches_target_brand(opt["restaurant"], target_brand_clean):
-                app = opt["app"]
-                if app not in per_app_target or _slot_priority(opt) < _slot_priority(per_app_target[app]):
-                    per_app_target[app] = opt
+                if opt["app"] == "Swiggy":
+                    swiggy_targets.append(opt)
+                elif opt["app"] == "Zomato":
+                    zomato_targets.append(opt)
             else:
-                other_options.append(opt)
+                non_target_raw.append(opt)
 
-        target_brand_options = sorted(
-            per_app_target.values(),
-            key=lambda x: (0 if x["is_open"] else 1, x["final_price"]),
+        target_brand_options = _pick_best_target_pair(swiggy_targets, zomato_targets)
+        other_options = _dedupe_per_app_and_brand(non_target_raw)
+        all_options = sorted(
+            target_brand_options + other_options,
+            key=lambda x: (0 if x["is_open"] else 1, x["final_price"], x["base_price"]),
         )
-        other_options.sort(key=lambda x: (0 if x["is_open"] else 1, x["final_price"], x["base_price"]))
     else:
+        all_options = _dedupe_per_app_and_brand(enriched)
         other_options = list(all_options)
+
+    best_overall = all_options[0] if all_options else None
 
     brand_clusters = []
     for opt in all_options:
