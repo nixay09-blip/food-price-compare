@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -43,8 +44,60 @@ BROWSER_UA = (
     "Chrome/131.0.0.0 Safari/537.36"
 )
 
+# Common Indian delivery location short forms & acronyms
+INDIAN_LOCATION_SHORTFORMS = {
+    "bkc": "Bandra Kurla Complex, Mumbai",
+    "cp": "Connaught Place, New Delhi",
+    "csmt": "Chhatrapati Shivaji Maharaj Terminus, Mumbai",
+    "cst": "Chhatrapati Shivaji Maharaj Terminus, Mumbai",
+    "vt": "Chhatrapati Shivaji Maharaj Terminus, Mumbai",
+    "lp": "Lower Parel, Mumbai",
+    "hsr": "HSR Layout, Bengaluru",
+    "btm": "BTM Layout, Bengaluru",
+    "jp nagar": "JP Nagar, Bengaluru",
+    "ecity": "Electronic City, Bengaluru",
+    "omr": "Old Mahabalipuram Road, Chennai",
+    "ecr": "East Coast Road, Chennai",
+    "tnagar": "T. Nagar, Chennai",
+    "ggn": "Gurugram, Haryana",
+    "blr": "Bengaluru, Karnataka",
+    "hyd": "Hyderabad, Telangana",
+    "bom": "Mumbai, Maharashtra",
+    "del": "New Delhi, Delhi",
+    "pnq": "Pune, Maharashtra",
+    "amd": "Ahmedabad, Gujarat",
+    "dlf": "DLF Cyber City, Gurugram",
+    "sjchs": "St. John College of Humanities and Sciences, Palghar",
+    "iitb": "IIT Bombay, Powai, Mumbai",
+    "iitd": "IIT Delhi, Hauz Khas, New Delhi",
+    "vjti": "VJTI, Matunga, Mumbai",
+    "nmims": "NMIMS, Vile Parle West, Mumbai",
+    "sgh": "SG Highway, Ahmedabad",
+    "cgr": "CG Road, Ahmedabad",
+    "kp": "Koregaon Park, Pune",
+    "fc road": "Fergusson College Road, Pune",
+    "jm road": "JM Road, Pune",
+    "mg road": "MG Road, Bengaluru",
+}
+
+DISH_SHORTFORMS = {
+    "marg": "Margherita Pizza",
+    "margh": "Margherita Pizza",
+    "mcaloo": "McAloo Tikki Burger",
+    "tikki": "McAloo Tikki Burger",
+    "whop": "Whopper Burger",
+    "choco": "Choco Lava Cake",
+    "peri": "Peri Peri Fries",
+    "pb": "Paneer Biryani",
+    "cb": "Chicken Biryani",
+    "md": "Masala Dosa",
+    "cc": "Cold Coffee",
+    "gb": "Garlic Bread",
+}
+
 STARTER_DISHES = [
     {"name": "Margherita Pizza", "tag": "Pizza"},
+    {"name": "Golden Corn Pizza", "tag": "Pizza"},
     {"name": "Crispy Veg Burger", "tag": "Burger"},
     {"name": "McAloo Tikki Burger", "tag": "Burger"},
     {"name": "Paneer Biryani", "tag": "Biryani"},
@@ -52,33 +105,43 @@ STARTER_DISHES = [
     {"name": "Masala Dosa", "tag": "South Indian"},
     {"name": "Veg Momos", "tag": "Momos"},
     {"name": "Cold Coffee", "tag": "Beverages"},
+    {"name": "Choco Lava Cake", "tag": "Dessert"},
+    {"name": "Garlic Breadsticks", "tag": "Sides"},
+    {"name": "Peri Peri Fries", "tag": "Sides"},
 ]
 
 DIRECT_BRANDS = [
-    {"name": "Domino's Pizza", "tag": "Pizza", "aliases": ["dominos", "domino"], "direct_url": "https://www.dominos.co.in/"},
+    {"name": "Domino's Pizza", "tag": "Pizza", "aliases": ["dom", "dominos", "domino", "dp"], "direct_url": "https://www.dominos.co.in/"},
     {"name": "Burger King", "tag": "Burgers", "aliases": ["bk", "burgerking"], "direct_url": "https://www.burgerking.in/"},
-    {"name": "McDonald's", "tag": "Burgers", "aliases": ["mcd", "mcdonalds", "mcdelivery"], "direct_url": "https://www.mcdelivery.co.in/"},
-    {"name": "Pizza Hut", "tag": "Pizza", "aliases": ["pizzahut"], "direct_url": "https://www.pizzahut.co.in/"},
+    {"name": "McDonald's", "tag": "Burgers", "aliases": ["mcd", "mac", "macd", "mcdonalds", "mcdelivery"], "direct_url": "https://www.mcdelivery.co.in/"},
+    {"name": "Pizza Hut", "tag": "Pizza", "aliases": ["ph", "pizzahut"], "direct_url": "https://www.pizzahut.co.in/"},
     {"name": "KFC", "tag": "Burgers & Chicken", "aliases": ["kfc"], "direct_url": "https://online.kfc.co.in/"},
-    {"name": "La Pino'z Pizza", "tag": "Pizza", "aliases": ["lapinoz", "lapino"], "direct_url": "https://lapinozpizza.in/"},
-    {"name": "Oven Story Pizza", "tag": "Pizza", "aliases": ["ovenstory"], "direct_url": "https://www.ovenstory.in/"},
+    {"name": "La Pino'z Pizza", "tag": "Pizza", "aliases": ["lp", "lapinoz", "lapino", "pinoz"], "direct_url": "https://lapinozpizza.in/"},
+    {"name": "Oven Story Pizza", "tag": "Pizza", "aliases": ["os", "ovenstory"], "direct_url": "https://www.ovenstory.in/"},
     {"name": "MOJO Pizza", "tag": "Pizza (EatClub)", "aliases": ["mojo", "mojopizza"], "direct_url": "https://eatclub.in/"},
     {"name": "BOX8", "tag": "Meals (EatClub)", "aliases": ["box8", "eatclub"], "direct_url": "https://eatclub.in/"},
-    {"name": "Behrouz Biryani", "tag": "Biryani", "aliases": ["behrouz"], "direct_url": "https://www.behrouzbiryani.com/"},
+    {"name": "Behrouz Biryani", "tag": "Biryani", "aliases": ["behrouz", "bb"], "direct_url": "https://www.behrouzbiryani.com/"},
     {"name": "Biryani By Kilo", "tag": "Biryani", "aliases": ["bbk", "biryanibykilo"], "direct_url": "https://biryanibykilo.com/"},
-    {"name": "Theobroma", "tag": "Bakery", "aliases": ["theobroma"], "direct_url": "https://theobroma.in/"},
+    {"name": "Wow! Momo", "tag": "Momos", "aliases": ["wm", "wowmomo", "wow"], "direct_url": ""},
+    {"name": "Subway", "tag": "Sandwiches", "aliases": ["sub", "subway"], "direct_url": ""},
+    {"name": "Starbucks Coffee", "tag": "Coffee", "aliases": ["sb", "starbucks"], "direct_url": ""},
+    {"name": "Theobroma", "tag": "Bakery", "aliases": ["theo", "theobroma"], "direct_url": "https://theobroma.in/"},
+    {"name": "Wendy's Burgers", "tag": "Burgers", "aliases": ["wendy", "wendys"], "direct_url": ""},
+    {"name": "Good Flippin' Burgers", "tag": "Burgers", "aliases": ["gf", "gfb", "goodflippin"], "direct_url": ""},
+    {"name": "Burger Singh", "tag": "Burgers", "aliases": ["bs", "burgersingh"], "direct_url": ""},
+    {"name": "Faasos", "tag": "Wraps & Rolls", "aliases": ["faasos"], "direct_url": ""},
+    {"name": "Taco Bell", "tag": "Mexican", "aliases": ["tb", "tacobell"], "direct_url": ""},
 ]
 
 QUICK_HUBS = [
+    {"label": "Bandra Kurla Complex (BKC)", "sublabel": "Mumbai, Maharashtra · 400051", "city": "Mumbai", "lat": 19.0653, "lng": 72.8687},
     {"label": "CSMT (Fort)", "sublabel": "Mumbai, Maharashtra · 400001", "city": "Mumbai", "lat": 18.9398, "lng": 72.8355},
-    {"label": "Bandra West", "sublabel": "Mumbai, Maharashtra · 400050", "city": "Mumbai", "lat": 19.0596, "lng": 72.8295},
-    {"label": "Connaught Place", "sublabel": "New Delhi, Delhi · 110001", "city": "Delhi", "lat": 28.6315, "lng": 77.2167},
+    {"label": "Connaught Place (CP)", "sublabel": "New Delhi, Delhi · 110001", "city": "Delhi", "lat": 28.6315, "lng": 77.2167},
     {"label": "Koramangala", "sublabel": "Bengaluru, Karnataka · 560034", "city": "Bengaluru", "lat": 12.9352, "lng": 77.6245},
     {"label": "Vesu", "sublabel": "Surat, Gujarat · 395007", "city": "Surat", "lat": 21.1418, "lng": 72.7709},
     {"label": "Palghar West", "sublabel": "Palghar, Maharashtra · 401404", "city": "Palghar", "lat": 19.6967, "lng": 72.7699},
 ]
 
-# Cities where quick-commerce (Zepto Cafe) & cloud kitchens (EatClub) actually operate
 METRO_QUICK_CITIES = {
     "mumbai", "thane", "navi mumbai", "pune", "delhi", "new delhi",
     "gurugram", "gurgaon", "noida", "ghaziabad", "faridabad",
@@ -101,9 +164,34 @@ def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 
+def _fuzzy_score(q: str, target: str) -> float:
+    qn, tn = _norm(q), _norm(target)
+    if not qn or not tn:
+        return 0.0
+    if tn.startswith(qn):
+        return 1.0
+    if qn in tn:
+        return 0.88
+    return SequenceMatcher(None, qn, tn).ratio()
+
+
 def _clean_admin_name(text: str) -> str:
     t = re.sub(r"\b(City District|Suburban District|District|Taluka|Tehsil|Division|Metropolitan)\b", "", text or "", flags=re.I)
     return re.sub(r"\s+", " ", t).strip(" ,")
+
+
+def _expand_location_query(query: str) -> str:
+    q_clean = re.sub(r"\s+", " ", (query or "").strip())
+    q_low = q_clean.lower()
+    if q_low in INDIAN_LOCATION_SHORTFORMS:
+        return INDIAN_LOCATION_SHORTFORMS[q_low]
+    # Also expand leading acronym like "bkc mumbai" or "hsr sector 2"
+    parts = q_low.split(" ", 1)
+    if parts[0] in INDIAN_LOCATION_SHORTFORMS:
+        base_exp = INDIAN_LOCATION_SHORTFORMS[parts[0]].split(",")[0]
+        rest = parts[1] if len(parts) > 1 else ""
+        return f"{base_exp} {rest}".strip()
+    return q_clean
 
 
 def _http_get_json(url: str, timeout: int = 4, extra_headers: dict = None):
@@ -125,7 +213,7 @@ def _http_get_json(url: str, timeout: int = 4, extra_headers: dict = None):
         return json.loads(raw.decode("utf-8", errors="ignore"))
 
 
-# ---------- LIVE SWIGGY AUTOCOMPLETE FOR ANY INDIAN DISH OR BRAND ----------
+# ---------- 1. LIVE SWIGGY & ZOMATO AUTOCOMPLETE (DISHES & BRANDS) ----------
 def _swiggy_live_suggest_sync(query: str, kind: str = "dish", lat: float = 19.0760, lng: float = 72.8777):
     try:
         url = (
@@ -134,7 +222,7 @@ def _swiggy_live_suggest_sync(query: str, kind: str = "dish", lat: float = 19.07
         )
         data = _http_get_json(
             url,
-            timeout=2.5,
+            timeout=2.8,
             extra_headers={
                 "Referer": "https://www.swiggy.com/search",
                 "x-requested-with": "XMLHttpRequest",
@@ -162,7 +250,149 @@ def _swiggy_live_suggest_sync(query: str, kind: str = "dish", lat: float = 19.07
         return []
 
 
-# ---------- GOOGLE PLACES API (NEW) - ACCURATE CITY + SUBLOCALITY ----------
+def _zomato_live_suggest_sync(query: str, kind: str = "brand", lat: float = 19.0760, lng: float = 72.8777):
+    try:
+        url = f"https://www.zomato.com/webroutes/search/autoSuggest?q={urllib.parse.quote(query)}&lat={lat}&lon={lng}"
+        r = curl_requests.get(
+            url,
+            impersonate="chrome",
+            headers={
+                "Accept": "application/json, text/plain, */*",
+                "Referer": "https://www.zomato.com/",
+                "x-requested-with": "XMLHttpRequest",
+            },
+            timeout=2.8,
+        )
+        if r.status_code != 200:
+            return []
+        data = r.json()
+        results = data.get("results") or []
+        out = []
+        seen = set()
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            info = item.get("info") or item
+            name = (info.get("name") or item.get("title") or "").strip()
+            etype = str(item.get("entityType") or item.get("type") or "").lower()
+            if not name or name.lower() in seen:
+                continue
+            if kind == "brand" and ("restaurant" in etype or "chain" in etype or info.get("resId")):
+                seen.add(name.lower())
+                loc = (info.get("locality") or {}).get("name") if isinstance(info.get("locality"), dict) else ""
+                out.append({"name": name, "tag": loc or "Zomato"})
+            elif kind == "dish" and ("dish" in etype or "cuisine" in etype or "keyword" in etype):
+                seen.add(name.lower())
+                out.append({"name": name, "tag": "Dish"})
+            if len(out) >= 5:
+                break
+        return out
+    except Exception:
+        return []
+
+
+# ---------- 2. SWIGGY LIVE INDIAN PLACE AUTOCOMPLETE (TUNED FOR BKC, CP, HSR, ETC.) ----------
+def _swiggy_place_autocomplete_sync(query: str):
+    try:
+        url = f"https://www.swiggy.com/dapi/misc/place-autocomplete?input={urllib.parse.quote(query)}&types="
+        data = _http_get_json(
+            url,
+            timeout=3.0,
+            extra_headers={
+                "Referer": "https://www.swiggy.com/",
+                "x-requested-with": "XMLHttpRequest",
+            },
+        )
+        out = []
+        for p in (data.get("data") or [])[:6]:
+            place_id = p.get("place_id") or ""
+            sf = p.get("structured_formatting") or {}
+            main_t = (sf.get("main_text") or (p.get("description") or "").split(",")[0]).strip()
+            sec_t = (sf.get("secondary_text") or "").strip()
+            if not main_t or not place_id:
+                continue
+            out.append({
+                "label": main_t,
+                "sublabel": sec_t or "India",
+                "city": "",
+                "place_id": place_id,
+                "magic_key": "",
+                "full_text": (p.get("description") or f"{main_t}, {sec_t}").strip(),
+                "lat": None,
+                "lng": None,
+                "source": "swiggy_place",
+            })
+        return out
+    except Exception:
+        return []
+
+
+def _swiggy_place_details_sync(place_id: str):
+    if not place_id:
+        return None
+    try:
+        url = f"https://www.swiggy.com/dapi/misc/address-recommend?place_id={urllib.parse.quote(place_id)}"
+        data = _http_get_json(
+            url,
+            timeout=3.5,
+            extra_headers={
+                "Referer": "https://www.swiggy.com/",
+                "x-requested-with": "XMLHttpRequest",
+            },
+        )
+        arr = data.get("data") or []
+        if not arr:
+            return None
+        best = arr[0]
+        geom = (best.get("geometry") or {}).get("location") or {}
+        lat, lng = geom.get("lat"), geom.get("lng")
+        if lat is None or lng is None:
+            return None
+
+        locality = ""
+        admin_l3 = ""
+        admin_l2 = ""
+        sublocality = ""
+        neighborhood = ""
+        for comp in best.get("address_components") or []:
+            types = comp.get("types") or []
+            long_txt = _clean_admin_name(comp.get("long_name") or "")
+            if not long_txt:
+                continue
+            if "locality" in types and not locality:
+                locality = long_txt
+            elif "administrative_area_level_3" in types and not admin_l3:
+                admin_l3 = long_txt
+            elif "administrative_area_level_2" in types and not admin_l2:
+                admin_l2 = long_txt
+            elif "sublocality_level_1" in types and not sublocality:
+                sublocality = long_txt
+            elif "sublocality" in types and not sublocality:
+                sublocality = long_txt
+            elif ("sublocality_level_2" in types or "neighborhood" in types) and not neighborhood:
+                neighborhood = long_txt
+
+        final_city = locality or admin_l3 or admin_l2 or sublocality
+        formatted = (best.get("formatted_address") or "").strip()
+        primary = formatted.split(",")[0].strip() if formatted else (sublocality or final_city)
+        area_tag = sublocality or neighborhood
+        if area_tag and area_tag.lower() not in primary.lower() and area_tag.lower() != (final_city or "").lower():
+            label = f"{primary}, {area_tag}"
+        else:
+            label = primary
+
+        return {
+            "label": label,
+            "sublabel": formatted,
+            "city": final_city or primary,
+            "lat": round(float(lat), 5),
+            "lng": round(float(lng), 5),
+        }
+    except Exception:
+        return None
+
+
+# ---------- 3. GOOGLE PLACES API (NEW) ----------
 def _google_places_autocomplete_sync(query: str):
     if not GOOGLE_MAPS_API_KEY:
         return []
@@ -181,7 +411,7 @@ def _google_places_autocomplete_sync(query: str):
                 "X-Goog-Api-Key": GOOGLE_MAPS_API_KEY,
             },
         )
-        with urllib.request.urlopen(req, timeout=4) as resp:
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
         out = []
@@ -199,6 +429,7 @@ def _google_places_autocomplete_sync(query: str):
                 "city": "",
                 "place_id": place_id,
                 "magic_key": "",
+                "full_text": f"{main_text.strip()}, {sec_text.strip()}".strip(", "),
                 "lat": None,
                 "lng": None,
                 "source": "google",
@@ -254,7 +485,6 @@ def _google_place_details_sync(place_id: str):
                 neighborhood = long_txt
 
         lat_f, lng_f = round(float(lat), 5), round(float(lng), 5)
-        # Always prefer true city/town (locality -> taluka -> district), never a housing society
         final_city = locality or admin_l3 or admin_l2 or sublocality
         display_name = ((data.get("displayName") or {}).get("text") or "").strip()
         formatted = (data.get("formattedAddress") or "").strip()
@@ -285,7 +515,7 @@ def _arcgis_india_suggest_sync(query: str):
             "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/suggest"
             f"?f=json&countryCode=IND&maxSuggestions=5&text={urllib.parse.quote(query)}"
         )
-        data = _http_get_json(url, timeout=4)
+        data = _http_get_json(url, timeout=3.5)
         out = []
         for s in data.get("suggestions") or []:
             full_text = (s.get("text") or "").strip()
@@ -355,13 +585,13 @@ def _zomato_location_search_sync(query: str):
                 "Referer": "https://www.zomato.com/",
                 "x-requested-with": "XMLHttpRequest",
             },
-            timeout=4,
+            timeout=3.5,
         )
         if r.status_code != 200:
             return []
         data = r.json()
         out = []
-        for s in (data.get("locationSuggestions") or data.get("suggestions") or [])[:4]:
+        for s in (data.get("locationSuggestions") or data.get("suggestions") or [])[:5]:
             title = (s.get("title") or s.get("name") or "").strip()
             city = _clean_admin_name(s.get("city_name") or "")
             lat = s.get("latitude") or s.get("lat")
@@ -386,9 +616,15 @@ def _zomato_location_search_sync(query: str):
 
 
 def _geocode_any_indian_place_sync(query: str):
-    q = (query or "").strip()
+    q = _expand_location_query(query)
     if not q:
         return None
+
+    sw_places = _swiggy_place_autocomplete_sync(q)
+    if sw_places and sw_places[0].get("place_id"):
+        resolved = _swiggy_place_details_sync(sw_places[0]["place_id"])
+        if resolved:
+            return {"lat": resolved["lat"], "lng": resolved["lng"], "city": resolved["city"], "area": resolved["label"]}
 
     g_places = _google_places_autocomplete_sync(q)
     if g_places and g_places[0].get("place_id"):
@@ -417,24 +653,29 @@ def _geocode_any_indian_place_sync(query: str):
 
 
 def _search_indian_locations_sync(query: str):
-    q = query.strip()
-    if len(q) < 2:
+    raw_q = query.strip()
+    if len(raw_q) < 2:
         return QUICK_HUBS[:6]
 
+    expanded_q = _expand_location_query(raw_q)
     results = []
     seen = set()
 
     def add_item(item):
-        key = f"{item['label'].lower()}|{(item.get('sublabel') or '')[:28].lower()}"
+        key = f"{item['label'].lower()}|{(item.get('sublabel') or '')[:26].lower()}"
         if key not in seen:
             seen.add(key)
             results.append(item)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        f_google = pool.submit(_google_places_autocomplete_sync, q)
-        f_zm = pool.submit(_zomato_location_search_sync, q)
-        f_arc = pool.submit(_arcgis_india_suggest_sync, q)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_google = pool.submit(_google_places_autocomplete_sync, expanded_q)
+        f_swiggy = pool.submit(_swiggy_place_autocomplete_sync, expanded_q)
+        f_zm = pool.submit(_zomato_location_search_sync, expanded_q)
+        f_arc = pool.submit(_arcgis_india_suggest_sync, expanded_q)
 
+        # Prioritize Swiggy Indian Place Autocomplete + Google Places (best for BKC, CP, HSR, colleges)
+        for it in f_swiggy.result():
+            add_item(it)
         for it in f_google.result():
             add_item(it)
         if len(results) < 5:
@@ -545,8 +786,11 @@ async def resolve_place(
         info = await asyncio.to_thread(_google_place_details_sync, place_id)
         if info:
             return info
+        info = await asyncio.to_thread(_swiggy_place_details_sync, place_id)
+        if info:
+            return info
     if text:
-        info = await asyncio.to_thread(_arcgis_resolve_sync, text, magic_key)
+        info = await asyncio.to_thread(_arcgis_resolve_sync, _expand_location_query(text), magic_key)
         if info:
             return info
     raise HTTPException(status_code=404, detail="Could not resolve place coordinates.")
@@ -561,22 +805,45 @@ async def reverse_geocode(lat: float, lng: float):
 @app.get("/api/suggest/dish")
 async def suggest_dish(
     q: str = Query("", max_length=80),
+    brand: str = Query("", max_length=80),
     lat: Optional[float] = None,
     lng: Optional[float] = None,
 ):
-    ql = q.strip().lower()
-    if not ql:
-        return {"suggestions": STARTER_DISHES[:7]}
+    raw_q = q.strip()
+    ql = raw_q.lower()
+    use_lat, use_lng = lat or 19.0760, lng or 72.8777
 
-    live = []
-    if len(ql) >= 2:
-        live = await asyncio.to_thread(
-            _swiggy_live_suggest_sync, q.strip(), "dish", lat or 19.0760, lng or 72.8777
-        )
+    # Expand short forms like "marg" -> "Margherita Pizza"
+    expanded_q = DISH_SHORTFORMS.get(ql, raw_q)
 
-    local = [d for d in STARTER_DISHES if ql in d["name"].lower() or ql in d["tag"].lower()]
+    if not ql and not brand.strip():
+        return {"suggestions": STARTER_DISHES[:8]}
+
+    def fetch_live_dishes():
+        out = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_sw = pool.submit(_swiggy_live_suggest_sync, f"{brand.strip()} {expanded_q}".strip() if brand.strip() else expanded_q, "dish", use_lat, use_lng)
+            f_zm = pool.submit(_zomato_live_suggest_sync, expanded_q or brand.strip(), "dish", use_lat, use_lng)
+            out.extend(f_sw.result())
+            out.extend(f_zm.result())
+        return out
+
+    live = await asyncio.to_thread(fetch_live_dishes) if (len(expanded_q) >= 2 or brand.strip()) else []
+
+    scored_local = []
+    for d in STARTER_DISHES:
+        sc = max(_fuzzy_score(expanded_q, d["name"]), _fuzzy_score(ql, d["tag"])) if ql else 0.5
+        if sc >= 0.52:
+            scored_local.append((sc, d))
+    scored_local.sort(key=lambda x: -x[0])
+
     merged, seen = [], set()
-    for d in live + local:
+    if ql in DISH_SHORTFORMS:
+        sf_name = DISH_SHORTFORMS[ql]
+        seen.add(sf_name.lower())
+        merged.append({"name": sf_name, "tag": "Popular"})
+
+    for d in live + [x[1] for x in scored_local]:
         key = d["name"].lower()
         if key not in seen:
             seen.add(key)
@@ -590,26 +857,44 @@ async def suggest_brand(
     lat: Optional[float] = None,
     lng: Optional[float] = None,
 ):
-    ql = _norm(q)
+    raw_q = q.strip()
+    ql = _norm(raw_q)
+    use_lat, use_lng = lat or 19.0760, lng or 72.8777
+
     if not ql:
-        return {"suggestions": [{"name": b["name"], "tag": b["tag"]} for b in DIRECT_BRANDS[:7]]}
+        return {"suggestions": [{"name": b["name"], "tag": b["tag"]} for b in DIRECT_BRANDS[:8]]}
 
-    live = []
-    if len(q.strip()) >= 2:
-        live = await asyncio.to_thread(
-            _swiggy_live_suggest_sync, q.strip(), "brand", lat or 19.0760, lng or 72.8777
-        )
-
-    local = []
+    # Expand brand short forms like "bk" -> "Burger King", "mcd" -> "McDonald's"
+    search_term = raw_q
+    scored_local = []
     for b in DIRECT_BRANDS:
-        n_norm = _norm(b["name"])
-        t_norm = _norm(b["tag"])
         aliases = [_norm(a) for a in b.get("aliases", [])]
-        if ql in n_norm or ql in t_norm or any(ql in a for a in aliases):
-            local.append({"name": b["name"], "tag": b["tag"]})
+        if ql in aliases:
+            search_term = b["name"]
+            scored_local.append((1.2, {"name": b["name"], "tag": b["tag"]}))
+            continue
+        sc = max(_fuzzy_score(raw_q, b["name"]), max((_fuzzy_score(raw_q, a) for a in aliases), default=0.0))
+        if sc >= 0.58:
+            scored_local.append((sc, {"name": b["name"], "tag": b["tag"]}))
+    scored_local.sort(key=lambda x: -x[0])
+
+    def fetch_live_brands():
+        out = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_sw = pool.submit(_swiggy_live_suggest_sync, search_term, "brand", use_lat, use_lng)
+            f_zm = pool.submit(_zomato_live_suggest_sync, search_term, "brand", use_lat, use_lng)
+            out.extend(f_sw.result())
+            out.extend(f_zm.result())
+        return out
+
+    live = await asyncio.to_thread(fetch_live_brands) if len(search_term) >= 2 else []
 
     merged, seen = [], set()
-    for b in live + local:
+    # Exact alias matches first, then live nearby Swiggy/Zomato restaurants, then fuzzy local matches
+    top_exact = [x[1] for x in scored_local if x[0] >= 1.0]
+    rest_local = [x[1] for x in scored_local if x[0] < 1.0]
+
+    for b in top_exact + live + rest_local:
         key = b["name"].lower()
         if key not in seen:
             seen.add(key)
