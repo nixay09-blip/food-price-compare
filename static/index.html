@@ -262,15 +262,6 @@
             Zomato: ["TRYNEW", "WELCOME50"]
         };
 
-        const LOCAL_QUICK_HUBS = [
-            { label: "Bandra Kurla Complex (BKC)", sublabel: "Mumbai, Maharashtra · 400051", city: "Mumbai", lat: 19.0653, lng: 72.8687 },
-            { label: "CSMT (Fort)", sublabel: "Mumbai, Maharashtra · 400001", city: "Mumbai", lat: 18.9398, lng: 72.8355 },
-            { label: "Connaught Place (CP)", sublabel: "New Delhi, Delhi · 110001", city: "Delhi", lat: 28.6315, lng: 77.2167 },
-            { label: "Koramangala", sublabel: "Bengaluru, Karnataka · 560034", city: "Bengaluru", lat: 12.9352, lng: 77.6245 },
-            { label: "Vesu", sublabel: "Surat, Gujarat · 395007", city: "Surat", lat: 21.1418, lng: 72.7709 },
-            { label: "Palghar West", sublabel: "Palghar, Maharashtra · 401404", city: "Palghar", lat: 19.6967, lng: 72.7699 }
-        ];
-
         const els = {
             form: document.getElementById("searchForm"),
             dish: document.getElementById("dishInput"),
@@ -394,9 +385,28 @@
                 .trim();
         }
 
-        // ---------- INSTANT ARCGIS FALLBACK ----------
+        function getRecentSavedLocations() {
+            const list = JSON.parse(localStorage.getItem("fc_recent") || "[]");
+            const out = [];
+            const seen = new Set();
+            for (const r of list) {
+                const lbl = (r.area || r.city || "").trim();
+                if (!lbl || seen.has(lbl.toLowerCase())) continue;
+                seen.add(lbl.toLowerCase());
+                out.push({
+                    label: lbl,
+                    sublabel: "Recent delivery area",
+                    city: r.city || lbl,
+                    lat: r.lat ?? null,
+                    lng: r.lng ?? null
+                });
+            }
+            return out;
+        }
+
+        // ---------- LIVE ARCGIS GEOCODE ----------
         async function fetchDirectArcGisSuggest(q) {
-            if (!q || q.length < 2) return LOCAL_QUICK_HUBS;
+            if (!q || q.length < 2) return getRecentSavedLocations();
             try {
                 const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/suggest?f=json&countryCode=IND&maxSuggestions=6&text=${encodeURIComponent(q)}`;
                 const res = await fetch(url);
@@ -468,7 +478,7 @@
             return merged.slice(0, 8);
         }
 
-        // ---------- AUTOCOMPLETE ----------
+        // ---------- 100% DYNAMIC AI + LIVE AUTOCOMPLETE ----------
         function debounce(fn, delay) {
             let timer;
             return (...args) => {
@@ -487,7 +497,7 @@
             if (!e.target.closest(".ac-wrap")) closeAllDropdowns();
         });
 
-        function setupAutocomplete({ input, menu, endpoint, isLocation = false, onSelect }) {
+        function setupAutocomplete({ input, menu, endpoint, isLocation = false, isDish = false, onSelect }) {
             let activeIdx = -1;
             let items = [];
             let reqSeq = 0;
@@ -512,8 +522,8 @@
                     `;
                 }
 
-                if (loadingState && !items.length) {
-                    html += `<div class="ac-loading">${isLocation ? "Searching areas, landmarks &amp; short forms..." : "Finding live dishes &amp; brands..."}</div>`;
+                if (loadingState) {
+                    html += `<div class="ac-loading">${isLocation ? "Searching areas, landmarks &amp; short forms..." : "Smart AI &amp; live menu finding matches..."}</div>`;
                 } else if (items.length) {
                     html += items.map((item, idx) => {
                         const main = isLocation ? item.label : item.name;
@@ -532,7 +542,7 @@
                         `;
                     }).join("");
                 } else if (isLocation) {
-                    html += `<div class="ac-loading">No match yet — try full landmark, area, or 6-digit pincode.</div>`;
+                    html += `<div class="ac-loading">Type any area, college, landmark, or 6-digit pincode.</div>`;
                 } else {
                     menu.classList.add("hidden");
                     return;
@@ -542,25 +552,18 @@
                 menu.classList.remove("hidden");
             };
 
-            const fetchSuggestions = debounce(async () => {
-                const q = input.value.trim();
-                const currentSeq = ++reqSeq;
-
+            const fetchSuggestions = debounce(async (q, currentSeq) => {
                 if (isLocation) {
                     if (q.length < 2) {
-                        items = LOCAL_QUICK_HUBS;
+                        items = getRecentSavedLocations();
                         activeIdx = -1;
                         renderMenu(false);
                         return;
                     }
-                    renderMenu(true);
-
-                    const backendPromise = fetch(`${API_BASE}${endpoint}?q=${encodeURIComponent(q)}`)
+                    const backendItems = await fetch(`${API_BASE}${endpoint}?q=${encodeURIComponent(q)}`)
                         .then(r => r.ok ? r.json() : { suggestions: [] })
                         .then(d => d.suggestions || [])
                         .catch(() => []);
-
-                    const backendItems = await backendPromise;
                     if (currentSeq !== reqSeq) return;
                     if (backendItems.length) {
                         items = backendItems;
@@ -568,7 +571,6 @@
                         renderMenu(false);
                         return;
                     }
-
                     const arcItems = await fetchDirectArcGisSuggest(q);
                     if (currentSeq !== reqSeq) return;
                     items = mergeLocationLists(backendItems, arcItems);
@@ -577,12 +579,14 @@
                     return;
                 }
 
+                if (q.length < 2) {
+                    items = [];
+                    menu.classList.add("hidden");
+                    return;
+                }
+
                 try {
-                    if (q.length >= 2 && !items.length) renderMenu(true);
                     const params = new URLSearchParams({ q });
-                    if (endpoint === "/api/suggest/dish" && els.brand.value.trim()) {
-                        params.set("brand", els.brand.value.trim());
-                    }
                     if (state.selectedLoc.lat !== null && state.selectedLoc.lng !== null) {
                         params.set("lat", state.selectedLoc.lat);
                         params.set("lng", state.selectedLoc.lng);
@@ -590,27 +594,46 @@
                     const res = await fetch(`${API_BASE}${endpoint}?${params.toString()}`);
                     const data = await res.json();
                     if (currentSeq !== reqSeq) return;
-                    items = data.suggestions || [];
+                    const fetched = data.suggestions || [];
+                    if (isDish && !fetched.some(x => x.name.toLowerCase() === q.toLowerCase())) {
+                        fetched.push({ name: q, tag: "Search exact text" });
+                    }
+                    items = fetched;
                     activeIdx = -1;
                     renderMenu(false);
                 } catch {
                     if (currentSeq !== reqSeq) return;
-                    items = [];
+                    items = isDish ? [{ name: q, tag: "Search exact text" }] : [];
                     renderMenu(false);
                 }
-            }, isLocation ? 160 : 140);
+            }, 170);
 
             input.addEventListener("focus", () => {
                 closeAllDropdowns();
-                fetchSuggestions();
+                const q = input.value.trim();
+                const currentSeq = ++reqSeq;
+                if (isLocation) {
+                    renderMenu(q.length >= 2);
+                    fetchSuggestions(q, currentSeq);
+                } else if (q.length >= 2) {
+                    renderMenu(true);
+                    fetchSuggestions(q, currentSeq);
+                }
             });
 
             input.addEventListener("input", () => {
+                const q = input.value.trim();
+                const currentSeq = ++reqSeq;
                 if (isLocation) {
                     state.selectedLoc = { label: "", city: "", lat: null, lng: null };
                     els.gpsBtn.classList.remove("active");
+                    renderMenu(q.length >= 2);
+                } else if (q.length >= 2) {
+                    renderMenu(true);
+                } else {
+                    menu.classList.add("hidden");
                 }
-                fetchSuggestions();
+                fetchSuggestions(q, currentSeq);
             });
 
             input.addEventListener("keydown", (e) => {
@@ -654,6 +677,7 @@
             input: els.dish,
             menu: els.dishDropdown,
             endpoint: "/api/suggest/dish",
+            isDish: true,
             onSelect: (item) => { els.dish.value = item.name; }
         });
 
@@ -753,10 +777,7 @@
 
         els.gpsBtn.addEventListener("click", detectGPSLocation);
 
-        // ---------- DIRECT HIGHLIGHT LINK ----------
-        function buildSmartHref(appName, webUrl) {
-            return webUrl;
-        }
+        function buildSmartHref(appName, webUrl) { return webUrl; }
 
         function renderCouponChips(appName) {
             const codes = APP_COUPONS[appName] || [];
@@ -801,9 +822,8 @@
             els.dish.value = btn.dataset.dish || "";
             els.brand.value = btn.dataset.brand || "";
             if (!els.city.value.trim()) {
-                els.city.value = "Bandra Kurla Complex (BKC), Mumbai";
-                state.selectedLoc = { label: "Bandra Kurla Complex (BKC), Mumbai", city: "Mumbai", lat: 19.0653, lng: 72.8687 };
-                els.gpsBtn.classList.add("active");
+                detectGPSLocation();
+                return;
             }
             runSearch(false);
         });
