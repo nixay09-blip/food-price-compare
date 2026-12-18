@@ -9,6 +9,7 @@ import math
 import os
 import random
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -743,13 +744,13 @@ def _get_working_zomato_proxy() -> str:
 
     candidates = []
     proxy_sources = [
-        "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=3000&country=IN,SG,AE,GB&ssl=yes&anonymity=elite,anonymous",
-        "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=2500&country=all&ssl=yes&anonymity=elite",
+        "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=2500&country=IN,SG,AE,GB&ssl=yes&anonymity=elite,anonymous",
+        "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=2000&country=all&ssl=yes&anonymity=elite",
     ]
     for src in proxy_sources:
         try:
             req = urllib.request.Request(src, headers={"User-Agent": BROWSER_UA})
-            with urllib.request.urlopen(req, timeout=4) as resp:
+            with urllib.request.urlopen(req, timeout=3) as resp:
                 lines = resp.read().decode("utf-8", errors="ignore").splitlines()
                 for ln in lines:
                     p = ln.strip()
@@ -757,7 +758,7 @@ def _get_working_zomato_proxy() -> str:
                         full_p = f"http://{p}"
                         if full_p not in candidates:
                             candidates.append(full_p)
-            if len(candidates) >= 24:
+            if len(candidates) >= 16:
                 break
         except Exception as e:
             print(f"Proxy list fetch warning: {e}")
@@ -773,7 +774,7 @@ def _get_working_zomato_proxy() -> str:
                 impersonate="chrome",
                 headers={"Accept": "application/json, text/plain, */*", "Referer": "https://www.zomato.com/"},
                 proxies={"http": p_url, "https": p_url},
-                timeout=3.8,
+                timeout=2.5,
             )
             if r.status_code == 200 and "locationSuggestions" in (r.text or ""):
                 return p_url
@@ -782,7 +783,7 @@ def _get_working_zomato_proxy() -> str:
         return ""
 
     with ThreadPoolExecutor(max_workers=16) as pool:
-        for res in pool.map(test_proxy, candidates[:24]):
+        for res in pool.map(test_proxy, candidates[:16]):
             if res:
                 _CACHED_ZOMATO_PROXY["url"] = res
                 _CACHED_ZOMATO_PROXY["ts"] = time.time()
@@ -1092,15 +1093,31 @@ def _run_zomato_session(
     html_csrf = ""
     warm_status = 0
     warm_err = ""
+    warm_len = 0
+    warm_title = ""
+    api_log = []
+    stats_lock = threading.Lock()
+    stats = {"menus_tried": 0, "menus_ok": 0, "sample_dish": ""}
+    req_timeout = 5 if proxy_url else 6
+
     try:
-        warm = session.get(f"https://www.zomato.com/{city_slug}/delivery", timeout=6)
+        warm = session.get(
+            f"https://www.zomato.com/{city_slug}/delivery",
+            headers={"Accept-Language": "en-IN,en;q=0.9"},
+            timeout=5,
+        )
         warm_status = warm.status_code
-        m_csrf = re.search(r'"csrfToken"\s*:\s*"([^"]+)"', warm.text or "")
+        warm_body = warm.text or ""
+        warm_len = len(warm_body)
+        m_title = re.search(r"<title[^>]*>(.*?)</title>", warm_body, flags=re.I | re.S)
+        if m_title:
+            warm_title = re.sub(r"\s+", " ", m_title.group(1)).strip()[:40]
+        m_csrf = re.search(r'"csrfToken"\s*:\s*"([^"]+)"', warm_body)
         if m_csrf:
             html_csrf = m_csrf.group(1)
     except Exception as e:
         warm_status = -1
-        warm_err = str(e)[:120]
+        warm_err = str(e)[:100]
 
     # Fast-fail when datacenter IP is blocked (403/429) so we switch to proxy immediately
     if warm_status in (403, 429) and not proxy_url:
@@ -1109,12 +1126,18 @@ def _run_zomato_session(
                 "https://www.zomato.com/webroutes/location/search?q=india",
                 headers={"Accept": "application/json, text/plain, */*", "Referer": "https://www.zomato.com/"},
                 impersonate="safari15_5",
-                timeout=4,
+                timeout=3.5,
             )
             if probe.status_code != 200 or "locationSuggestions" not in (probe.text or ""):
-                return items, warm_status, f"blocked_probe_{probe.status_code}"
+                return items, warm_status, f"blocked_probe_{probe.status_code} len={warm_len} title={warm_title!r}"
         except Exception as e:
-            return items, warm_status, f"blocked_probe_err_{str(e)[:80]}"
+            return items, warm_status, f"blocked_probe_err_{str(e)[:60]} len={warm_len}"
+
+    def record_api_err(url: str, tag: str):
+        path = urllib.parse.urlparse(url).path
+        with stats_lock:
+            if len(api_log) < 6:
+                api_log.append(f"{path}:{tag}")
 
     def z_get(url: str, is_api: bool = False) -> str:
         csrf_tok = session.cookies.get("csrf") or session.cookies.get("csrftoken") or html_csrf
@@ -1128,19 +1151,26 @@ def _run_zomato_session(
             if csrf_tok:
                 headers["x-zomato-csrft"] = csrf_tok
         try:
-            r = session.get(url, headers=headers, timeout=7)
+            r = session.get(url, headers=headers, timeout=req_timeout)
             if r.status_code == 403 and not is_api and not proxy_url:
-                r = curl_requests.get(url, headers=headers, impersonate="safari15_5", timeout=7)
+                r = curl_requests.get(url, headers=headers, impersonate="safari15_5", timeout=req_timeout)
             if r.status_code != 200:
+                record_api_err(url, str(r.status_code))
                 return ""
-            return r.text
-        except Exception:
+            txt = r.text or ""
+            if is_api and not txt.strip().startswith("{"):
+                record_api_err(url, f"nonjson({len(txt)})")
+                return ""
+            return txt
+        except Exception as e:
+            record_api_err(url, f"err({type(e).__name__})")
             return ""
 
     city_id = None
     entity_id = None
     entity_type = "city"
     gps_sub_slug = ""
+    loc_ok = False
 
     # Resolve canonical Zomato city_slug, city_id, and entity dynamically
     loc_queries = []
@@ -1163,6 +1193,7 @@ def _run_zomato_session(
                 loc_data = json.loads(loc_raw)
                 sugs = loc_data.get("locationSuggestions") or loc_data.get("suggestions") or []
                 if sugs:
+                    loc_ok = True
                     best_loc = sugs[0]
                     city_id = best_loc.get("city_id") or best_loc.get("cityId") or city_id
                     entity_id = best_loc.get("entity_id") or best_loc.get("entityId") or city_id
@@ -1306,6 +1337,13 @@ def _run_zomato_session(
             if meta_h.get("lat") and not meta.get("lat"):
                 meta = meta_h
 
+        with stats_lock:
+            stats["menus_tried"] += 1
+            if all_dishes:
+                stats["menus_ok"] += 1
+                if not stats["sample_dish"]:
+                    stats["sample_dish"] = all_dishes[0]["name"][:28]
+
         dist_km = 99.0
         if lat is not None and lng is not None and meta.get("lat") and meta.get("lng"):
             dist_km = round(_haversine_km(lat, lng, meta["lat"], meta["lng"]), 2)
@@ -1342,7 +1380,7 @@ def _run_zomato_session(
                             candidate_objs.append({"url": u, "name": "", "lat": None, "lng": None})
 
         candidate_objs.sort(key=outlet_proximity_score)
-        ordered_urls = [c["url"] for c in candidate_objs[:20]]
+        ordered_urls = [c["url"] for c in candidate_objs[:16]]
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             fetched_list = list(pool.map(fetch_outlet_menu, ordered_urls))
@@ -1482,7 +1520,16 @@ def _run_zomato_session(
                         "url": build_zomato_order_url(store_url, best["name"]),
                     })
 
-    return items, warm_status, warm_err
+    diag = (
+        f"len={warm_len} csrf={bool(html_csrf)} title={warm_title!r} "
+        f"loc_ok={loc_ok} city={city_slug}/{city_id} loc={locality_slugs[:3]} "
+        f"b_out={len(brand_outlets)} g_out={len(general_outlets)} "
+        f"menus={stats['menus_ok']}/{stats['menus_tried']} sample={stats['sample_dish']!r} "
+        f"errs={api_log}"
+    )
+    if warm_err:
+        diag += f" warm_err={warm_err}"
+    return items, warm_status, diag
 
 
 def _fetch_zomato_sync(
@@ -1497,18 +1544,23 @@ def _fetch_zomato_sync(
     live_cities: list = None,
     peer_entries: list = None,
 ):
-    items, warm_status, warm_err = _run_zomato_session(
+    items, warm_status, warm_diag = _run_zomato_session(
         dish, location, brand, area, lat, lng, target_areas, live_areas, live_cities, peer_entries, proxy_url=""
     )
-    print(f"Zomato direct attempt: status={warm_status}, items={len(items)}, note={warm_err}")
+    print(f"Zomato direct attempt: status={warm_status}, items={len(items)}, {warm_diag}")
 
-    if not items:
+    # Skip slow proxy retry when menus actually loaded (means IP works, dish didn't match)
+    should_try_proxy = (not items) and (
+        warm_status in (403, 429, -1)
+        or "menus=0/" in warm_diag
+    )
+    if should_try_proxy:
         proxy_url = _get_working_zomato_proxy()
         if proxy_url:
-            items, p_status, p_err = _run_zomato_session(
+            items, p_status, p_diag = _run_zomato_session(
                 dish, location, brand, area, lat, lng, target_areas, live_areas, live_cities, peer_entries, proxy_url=proxy_url
             )
-            print(f"Zomato proxy attempt ({proxy_url}): status={p_status}, items={len(items)}, note={p_err}")
+            print(f"Zomato proxy attempt ({proxy_url}): status={p_status}, items={len(items)}, {p_diag}")
         else:
             print("Zomato proxy attempt: no live proxy available")
 
