@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import json
 import os
 import re
@@ -13,6 +14,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+try:
+    from curl_cffi import requests as curl_requests
+except ImportError:
+    curl_requests = None
 
 from matcher import brands_are_same, canonical_brand_key, strip_locality_tag
 from scraper import clean_name, fetch_all_prices
@@ -36,6 +42,16 @@ BROWSER_UA = (
     "Chrome/131.0.0.0 Safari/537.36"
 )
 
+SWIGGY_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-IN,en;q=0.9",
+    "Accept-Encoding": "gzip",
+    "Referer": "https://www.swiggy.com/",
+    "Origin": "https://www.swiggy.com",
+    "x-requested-with": "XMLHttpRequest",
+}
+
 COMPARE_CACHE = {}
 CACHE_TTL_SECONDS = 600
 
@@ -51,17 +67,50 @@ class CompareRequest(BaseModel):
 
 
 def _http_get_json(url: str, headers: Optional[dict] = None, timeout: float = 4.0) -> Optional[dict]:
-    req_headers = {"User-Agent": BROWSER_UA, "Accept": "application/json"}
+    req_headers = {
+        "User-Agent": BROWSER_UA,
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Encoding": "gzip",
+    }
     if headers:
         req_headers.update(headers)
     try:
         req = urllib.request.Request(url, headers=req_headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="ignore")
-            if raw.strip().startswith("{"):
+            raw_bytes = resp.read()
+            if resp.headers.get("Content-Encoding", "").lower() == "gzip" or raw_bytes[:2] == b"\x1f\x8b":
+                raw_bytes = gzip.decompress(raw_bytes)
+            raw = raw_bytes.decode("utf-8", errors="ignore").strip()
+            if raw.startswith("{") or raw.startswith("["):
                 return json.loads(raw)
     except Exception:
         pass
+    return None
+
+
+def _swiggy_get_json(url: str, timeout: float = 4.0) -> Optional[dict]:
+    data = _http_get_json(url, headers=SWIGGY_HEADERS, timeout=timeout)
+    if data:
+        return data
+    if curl_requests is not None:
+        try:
+            r = curl_requests.get(
+                url,
+                headers={
+                    "Accept": "application/json, text/plain, */*",
+                    "Accept-Language": "en-IN,en;q=0.9",
+                    "Referer": "https://www.swiggy.com/",
+                    "Origin": "https://www.swiggy.com",
+                },
+                impersonate="chrome",
+                timeout=timeout,
+            )
+            if r.status_code == 200:
+                txt = (r.text or "").strip()
+                if txt.startswith("{"):
+                    return json.loads(txt)
+        except Exception:
+            pass
     return None
 
 
@@ -99,6 +148,80 @@ def _call_gemini_json_list(prompt: str, max_items: int = 5) -> list:
         except Exception:
             continue
     return []
+
+
+def _swiggy_place_suggest_sync(query: str) -> list:
+    url = (
+        "https://www.swiggy.com/dapi/misc/place-autocomplete"
+        f"?input={urllib.parse.quote(query)}&types="
+    )
+    data = _swiggy_get_json(url, timeout=4.0)
+    if not data or not isinstance(data.get("data"), list):
+        return []
+
+    out = []
+    for item in data["data"][:8]:
+        desc = (item.get("description") or "").strip()
+        if not desc:
+            continue
+        sf = item.get("structured_formatting") or {}
+        parts = [p.strip() for p in desc.split(",") if p.strip() and p.strip().lower() != "india"]
+        main = (sf.get("main_text") or (parts[0] if parts else desc)).strip()
+        sub = (sf.get("secondary_text") or (", ".join(parts[1:]) if len(parts) > 1 else "India")).strip()
+        terms = [t.get("value", "").strip() for t in (item.get("terms") or []) if t.get("value")]
+        if len(terms) >= 3:
+            city = terms[-3]
+        elif len(parts) >= 2:
+            city = parts[-2]
+        else:
+            city = main
+
+        out.append({
+            "label": main,
+            "sublabel": sub,
+            "city": city,
+            "place_id": item.get("place_id") or "",
+            "magic_key": "",
+            "full_text": desc,
+            "lat": None,
+            "lng": None,
+        })
+    return out
+
+
+def _swiggy_place_resolve_sync(place_id: str, text: str = "") -> Optional[dict]:
+    if not place_id:
+        return None
+    url = (
+        "https://www.swiggy.com/dapi/misc/address-recommend"
+        f"?place_id={urllib.parse.quote(place_id)}"
+    )
+    data = _swiggy_get_json(url, timeout=4.0)
+    items = (data or {}).get("data") or []
+    if not items:
+        return None
+
+    first = items[0]
+    loc = (first.get("geometry") or {}).get("location") or {}
+    if "lat" not in loc or "lng" not in loc:
+        return None
+
+    city = ""
+    for comp in first.get("address_components") or []:
+        types = comp.get("types") or []
+        if "locality" in types or "administrative_area_level_2" in types:
+            city = (comp.get("long_name") or "").strip()
+            break
+
+    fallback_label = text.split(",")[0].strip() if text else ""
+    label = fallback_label or city or "Selected Location"
+    return {
+        "label": label,
+        "sublabel": (first.get("formatted_address") or text).strip(),
+        "city": city or label,
+        "lat": round(float(loc["lat"]), 5),
+        "lng": round(float(loc["lng"]), 5),
+    }
 
 
 def _arcgis_suggest_sync(q: str) -> list:
@@ -249,7 +372,7 @@ async def suggest_dish(q: str = "", lat: float = 19.0760, lng: float = 72.8777):
             "https://www.swiggy.com/dapi/restaurants/search/suggest"
             f"?lat={lat}&lng={lng}&str={urllib.parse.quote(query)}&trackingId=null"
         )
-        data = _http_get_json(url, headers={"Referer": "https://www.swiggy.com/"}, timeout=2.8)
+        data = _swiggy_get_json(url, timeout=3.0)
         out = []
         if data:
             for s in data.get("data", {}).get("suggestions", []):
@@ -295,7 +418,7 @@ async def suggest_brand(q: str = "", lat: float = 19.0760, lng: float = 72.8777)
             "https://www.swiggy.com/dapi/restaurants/search/suggest"
             f"?lat={lat}&lng={lng}&str={urllib.parse.quote(query)}&trackingId=null"
         )
-        data = _http_get_json(url, headers={"Referer": "https://www.swiggy.com/"}, timeout=2.8)
+        data = _swiggy_get_json(url, timeout=3.0)
         out = []
         if data:
             for s in data.get("data", {}).get("suggestions", []):
@@ -335,6 +458,12 @@ async def suggest_location(q: str = ""):
     if len(query) < 2:
         return {"suggestions": []}
 
+    # 1. Primary: Swiggy Live Place Autocomplete (exact Indian college/landmark/short-form match)
+    swiggy_res = await asyncio.to_thread(_swiggy_place_suggest_sync, query)
+    if swiggy_res:
+        return {"suggestions": swiggy_res}
+
+    # 2. Secondary: Google Places (if configured and under quota)
     places_key = os.getenv("GOOGLE_PLACES_API_KEY", "").strip()
     if places_key:
         def fetch_google_places():
@@ -368,12 +497,18 @@ async def suggest_location(q: str = ""):
         if gp_res:
             return {"suggestions": gp_res}
 
+    # 3. Fallback: ArcGIS
     arc_res = await asyncio.to_thread(_arcgis_suggest_sync, query)
     return {"suggestions": arc_res}
 
 
 @app.get("/api/resolve-place")
 async def resolve_place(place_id: str = "", text: str = "", magic_key: str = ""):
+    if place_id:
+        sw_det = await asyncio.to_thread(_swiggy_place_resolve_sync, place_id, text)
+        if sw_det:
+            return sw_det
+
     places_key = os.getenv("GOOGLE_PLACES_API_KEY", "").strip()
     if place_id and places_key:
         def fetch_gp_details():
@@ -447,6 +582,16 @@ async def compare_prices(req: CompareRequest):
 
     lat, lng = req.lat, req.lng
     if lat is None or lng is None:
+        # Try Swiggy place autocomplete first when user presses Enter directly
+        sw_list = await asyncio.to_thread(_swiggy_place_suggest_sync, area or location)
+        if sw_list and sw_list[0].get("place_id"):
+            sw_res = await asyncio.to_thread(_swiggy_place_resolve_sync, sw_list[0]["place_id"], sw_list[0]["full_text"])
+            if sw_res:
+                lat, lng = sw_res["lat"], sw_res["lng"]
+                if not req.location:
+                    location = sw_res["city"]
+
+    if lat is None or lng is None:
         resolved = await asyncio.to_thread(_arcgis_resolve_sync, area or location, "")
         if resolved:
             lat, lng = resolved["lat"], resolved["lng"]
@@ -502,7 +647,6 @@ async def compare_prices(req: CompareRequest):
         best_z = brand_zomato[0] if brand_zomato else None
 
         if best_s and best_z:
-            # Try to pair the closest matching variant across both apps
             best_pair = (best_s, best_z, _dishes_are_comparable(best_s["dish_name"], best_z["dish_name"]))
             for s_cand in brand_swiggy:
                 for z_cand in brand_zomato:
@@ -528,7 +672,6 @@ async def compare_prices(req: CompareRequest):
 
     other_options.sort(key=lambda x: (0 if x.get("is_open", True) else 1, _est_bill(x)))
 
-    # Group same brands appearing on both Swiggy & Zomato when no specific brand is locked
     same_brand_groups = []
     if not brand:
         grouped = {}
