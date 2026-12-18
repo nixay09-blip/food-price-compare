@@ -137,6 +137,56 @@ def _extract_city_from_parts(parts: list, fallback: str) -> str:
 
 
 # ---------------- GOOGLE PLACES API (NEW) ----------------
+def _google_places_new_search_text_sync(query: str, api_key: str) -> list:
+    url = "https://places.googleapis.com/v1/places:searchText"
+    payload = json.dumps({
+        "textQuery": query,
+        "regionCode": "IN",
+        "languageCode": "en",
+        "maxResultCount": 5,
+    }).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip",
+        "X-Goog-Api-Key": api_key,
+        "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location",
+    }
+    try:
+        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=2.8) as resp:
+            raw = _decode_resp_bytes(resp)
+            data = json.loads(raw) if raw.startswith("{") else {}
+    except urllib.error.HTTPError as e:
+        print(f"Google Places TextSearch HTTP {e.code}: {_read_http_error(e)}")
+        return []
+    except Exception as e:
+        print(f"Google Places TextSearch warning: {e}")
+        return []
+
+    out = []
+    for p in (data.get("places") or [])[:5]:
+        main = ((p.get("displayName") or {}).get("text") or "").strip()
+        full_text = (p.get("formattedAddress") or "").strip()
+        if not main:
+            continue
+        parts = [x.strip() for x in full_text.split(",") if x.strip() and x.strip().lower() != "india"]
+        city = _extract_city_from_parts(parts, main)
+        loc = p.get("location") or {}
+        lat_v, lng_v = loc.get("latitude"), loc.get("longitude")
+        out.append({
+            "label": main,
+            "sublabel": full_text or "India",
+            "city": city,
+            "place_id": (p.get("id") or "").strip(),
+            "magic_key": "",
+            "full_text": f"{main}, {full_text}" if full_text else main,
+            "lat": round(float(lat_v), 5) if lat_v is not None else None,
+            "lng": round(float(lng_v), 5) if lng_v is not None else None,
+        })
+    return out
+
+
 def _google_places_new_suggest_sync(query: str, api_key: str) -> Optional[list]:
     global _GP_COOLDOWN_UNTIL
     url = "https://places.googleapis.com/v1/places:autocomplete"
@@ -198,6 +248,23 @@ def _google_places_new_suggest_sync(query: str, api_key: str) -> Optional[list]:
             "lat": None,
             "lng": None,
         })
+
+    # Fallback to Text Search when autocomplete returns empty or misses the city/area word
+    q_words = [w for w in re.sub(r"[^a-z0-9\s]", " ", query.lower()).split() if len(w) >= 3]
+    need_text_search = (not out) or (
+        len(q_words) >= 2 and not any(q_words[-1] in (x["full_text"] or "").lower() for x in out)
+    )
+    if need_text_search and len(query.strip()) >= 3:
+        text_res = _google_places_new_search_text_sync(query, api_key)
+        if text_res:
+            merged, seen = [], set()
+            for item in (text_res + out):
+                k = item["place_id"] or item["full_text"].lower()
+                if k not in seen:
+                    seen.add(k)
+                    merged.append(item)
+            return merged[:6]
+
     return out
 
 
@@ -843,7 +910,7 @@ async def suggest_location(q: str = ""):
     if len(query) < 2:
         return {"suggestions": []}
 
-    # 1. Primary: Google Places API (New) — identical live POI & acronym matching to Swiggy
+    # 1. Primary: Google Places API (New) — autocomplete + smart Text Search fallback
     places_key = _get_places_api_key()
     if places_key and time.time() >= _GP_COOLDOWN_UNTIL:
         gp_res = await asyncio.to_thread(_google_places_new_suggest_sync, query, places_key)
@@ -935,14 +1002,19 @@ async def compare_prices(req: CompareRequest):
     places_key = _get_places_api_key()
     if (lat is None or lng is None) and places_key:
         gp_list = await asyncio.to_thread(_google_places_new_suggest_sync, area or location, places_key)
-        if gp_list and gp_list[0].get("place_id"):
-            gp_res = await asyncio.to_thread(
-                _google_places_new_details_sync, gp_list[0]["place_id"], gp_list[0]["full_text"], places_key
-            )
-            if gp_res:
-                lat, lng = gp_res["lat"], gp_res["lng"]
+        if gp_list:
+            if gp_list[0].get("lat") is not None and gp_list[0].get("lng") is not None:
+                lat, lng = gp_list[0]["lat"], gp_list[0]["lng"]
                 if not req.location:
-                    location = gp_res["city"]
+                    location = gp_list[0]["city"]
+            elif gp_list[0].get("place_id"):
+                gp_res = await asyncio.to_thread(
+                    _google_places_new_details_sync, gp_list[0]["place_id"], gp_list[0]["full_text"], places_key
+                )
+                if gp_res:
+                    lat, lng = gp_res["lat"], gp_res["lng"]
+                    if not req.location:
+                        location = gp_res["city"]
 
     if lat is None or lng is None:
         sw_list = await asyncio.to_thread(_swiggy_place_suggest_sync, area or location)
