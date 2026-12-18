@@ -41,6 +41,15 @@ NON_AREA_TOKENS = {
 
 JOINABLE_SUFFIXES = {"gate", "baug", "bagh", "wadi", "puri", "nagar", "ganj", "chowk", "bazar", "bazaar"}
 
+BAD_ZOMATO_CITY_SLUGS = {
+    "webroutes", "php", "mobile", "partner", "blog", "who-we-are",
+    "contact", "policies", "city", "about", "careers", "press", "investor-relations",
+}
+BAD_ZOMATO_REST_SLUGS = {
+    "delivery", "restaurants", "dine-out", "nightlife", "collection",
+    "collections", "order-food-online", "order", "menu", "reviews", "photos", "info", "book",
+}
+
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -313,19 +322,16 @@ def _expand_area_text_to_slugs(text: str) -> list:
         if s and len(s) >= 3 and s not in NON_AREA_TOKENS and s not in out:
             out.append(s)
 
+    # Always keep the FULL area slug first (e.g. "connaught-place" before partial tokens)
+    full_slug = "-".join(words)
+    push(full_slug)
+
     if len(words) == 2 and words[1] in JOINABLE_SUFFIXES:
         push("".join(words))
 
-    full_slug = "-".join(words)
-    if len(words) == 2 and words[0] not in NON_AREA_TOKENS and words[1] not in NON_AREA_TOKENS and len(words[0]) >= 4 and len(words[1]) >= 4:
-        push(words[0])
-        push(words[1])
-        push(full_slug)
-    else:
-        push(full_slug)
-        base_no_dir = " ".join(w for w in words if w not in ("east", "west", "north", "south"))
-        if base_no_dir and base_no_dir != " ".join(words):
-            push(base_no_dir.replace(" ", "-"))
+    base_no_dir = " ".join(w for w in words if w not in ("east", "west", "north", "south"))
+    if base_no_dir and base_no_dir != " ".join(words):
+        push(base_no_dir.replace(" ", "-"))
 
     return _dedupe_slugs(out)
 
@@ -732,7 +738,7 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
     return results, top_areas, top_cities
 
 
-# ---------------- 2. ZOMATO DYNAMIC ENGINE + CLOUD IP BYPASS ----------------
+# ---------------- 2. ZOMATO DYNAMIC ENGINE ----------------
 def _get_working_zomato_proxy() -> str:
     env_proxy = os.getenv("ZOMATO_PROXY_URL", "").strip()
     if env_proxy:
@@ -763,7 +769,6 @@ def _get_working_zomato_proxy() -> str:
         except Exception as e:
             print(f"Proxy list fetch warning: {e}")
 
-    print(f"Zomato proxy candidates fetched: {len(candidates)}")
     if not candidates:
         return ""
 
@@ -789,6 +794,82 @@ def _get_working_zomato_proxy() -> str:
                 _CACHED_ZOMATO_PROXY["ts"] = time.time()
                 return res
     return ""
+
+
+def _extract_zomato_page_meta(warm_body: str, warm_url: str, fallback_slug: str) -> dict:
+    """Dynamically extracts canonical city_slug, city_id, and csrf token from Zomato HTML."""
+    meta = {"city_slug": fallback_slug, "city_id": None, "csrf": ""}
+    if not warm_body:
+        return meta
+
+    # 1. Extract csrfToken (supports both raw JSON and escaped JSON.parse string)
+    m_csrf = re.search(r'\\?"csrfToken\\?"\s*:\s*\\?"([^"\\]+)', warm_body)
+    if not m_csrf:
+        m_csrf = re.search(r'\\?"csrf\\?"\s*:\s*\\?"([^"\\]{12,})', warm_body)
+    if m_csrf:
+        meta["csrf"] = m_csrf.group(1)
+
+    # 2. Extract cityId dynamically
+    m_cid = re.search(r'\\?"(?:cityId|city_id)\\?"\s*:\s*(\d{1,4})\b', warm_body)
+    if m_cid:
+        cid_val = int(m_cid.group(1))
+        if cid_val > 0:
+            meta["city_id"] = cid_val
+
+    # 3. Determine canonical city slug from final redirect URL, canonical tag, or page links
+    path_parts = [p for p in urllib.parse.urlparse(warm_url or "").path.strip("/").split("/") if p]
+    if path_parts and path_parts[0].lower() not in BAD_ZOMATO_CITY_SLUGS:
+        meta["city_slug"] = path_parts[0].lower()
+
+    m_canon = re.search(r'<link[^>]+rel=["\']canonical["\'][^>]+href=["\']https?://(?:www\.)?zomato\.com/([a-z0-9-]+)/', warm_body, flags=re.I)
+    if m_canon and m_canon.group(1).lower() not in BAD_ZOMATO_CITY_SLUGS:
+        meta["city_slug"] = m_canon.group(1).lower()
+
+    # Count actual restaurant order URLs on the delivery page (e.g. catches "ncr" even when /delhi/delivery returns 200)
+    slug_hits = Counter()
+    for m_u in re.finditer(r'(?:https?://www\.zomato\.com)?/([a-z0-9-]+)/[a-z0-9-]+/order\b', warm_body, flags=re.I):
+        cand = m_u.group(1).lower()
+        if cand not in BAD_ZOMATO_CITY_SLUGS and not cand.endswith("-restaurants"):
+            slug_hits[cand] += 1
+    if slug_hits:
+        top_slug, top_count = slug_hits.most_common(1)[0]
+        if top_count >= 2:
+            meta["city_slug"] = top_slug
+
+    return meta
+
+
+def _pick_best_zomato_location(sugs: list, area_hint: str, user_lat=None, user_lng=None) -> dict:
+    """Matches Zomato's actual location/search schema (delivery_subzone_id / entity_id / entity_type)."""
+    if not sugs:
+        return {}
+    hint_low = (area_hint or "").lower().strip()
+    scored = []
+
+    for s in sugs:
+        if not isinstance(s, dict):
+            continue
+        title = clean_name(s.get("entity_title") or s.get("display_title") or s.get("entity_name") or "")
+        e_type = (s.get("entity_type") or s.get("location_type") or "").lower()
+        subzone_id = int(s.get("delivery_subzone_id") or 0)
+        is_subzone = 0 if (e_type == "delivery_subzone" or subzone_id > 0) else 1
+
+        lat_f = float(s.get("entity_latitude") or 0)
+        lng_f = float(s.get("entity_longitude") or 0)
+        dist = 999.0
+        if user_lat is not None and user_lng is not None and lat_f and lng_f:
+            dist = _haversine_km(user_lat, user_lng, lat_f, lng_f)
+            if dist > 30.0:
+                continue
+
+        title_low = title.lower()
+        exact_hint = 0 if (hint_low and (title_low == hint_low or hint_low in title_low)) else 1
+        scored.append(((exact_hint, is_subzone, round(dist, 1)), s))
+
+    if not scored:
+        return {}
+    scored.sort(key=lambda x: x[0])
+    return scored[0][1]
 
 
 def _build_dynamic_locality_slugs(target_areas: list, live_areas: list, live_cities: list, area: str, location: str = "", city_slug: str = "") -> list:
@@ -818,11 +899,9 @@ def _build_dynamic_locality_slugs(target_areas: list, live_areas: list, live_cit
         loc_s = _sanitize_city_slug(location)
         if loc_s:
             push_raw(loc_s)
-            push_raw(f"{loc_s}-locality")
 
     for lc in (live_cities or []):
         push_raw(lc)
-        push_raw(f"{lc}-locality")
 
     city_suffixes = []
     if location:
@@ -973,15 +1052,18 @@ def _collect_zomato_outlets_from_json(obj, out_list: list, seen_urls: set, from_
         )
         if isinstance(res_url, str):
             m = re.match(
-                r"^(?:https?://www\.zomato\.com)?/([a-z0-9-]+)/([a-z0-9-]+)(?:/(?:order|info|menu|book|reviews))?/?(?:\?.*)?$",
+                r"^(?:https?://(?:www\.)?zomato\.com)?/([a-z0-9-]+)/([a-z0-9-]+)(?:/(?:order|info|menu|book|reviews))?/?(?:\?.*)?$",
                 res_url.strip(),
                 flags=re.I,
             )
             if m:
                 c_part, r_part = m.group(1).lower(), m.group(2).lower()
-                bad_city = {"webroutes", "php", "mobile", "partner", "blog", "who-we-are", "contact", "policies"}
-                bad_rest = {"delivery", "restaurants", "dine-out", "nightlife", "collection", "collections", "order-food-online"}
-                if c_part not in bad_city and r_part not in bad_rest and not r_part.endswith("-restaurants"):
+                if (
+                    c_part not in BAD_ZOMATO_CITY_SLUGS
+                    and not c_part.endswith("-restaurants")
+                    and r_part not in BAD_ZOMATO_REST_SLUGS
+                    and not r_part.endswith("-restaurants")
+                ):
                     clean = f"https://www.zomato.com/{c_part}/{r_part}/order"
                     if clean not in seen_urls:
                         seen_urls.add(clean)
@@ -1071,7 +1153,7 @@ def _run_zomato_session(
     items = []
     city_slug = _resolve_initial_zomato_city_slug(location, live_cities)
     if not city_slug:
-        return items, 0, "no_city_slug"
+        return items, 0, "no_city_slug", False
 
     locality_slugs = _build_dynamic_locality_slugs(target_areas, live_areas, live_cities, area, location, city_slug)
     session = curl_requests.Session(impersonate="chrome")
@@ -1096,9 +1178,11 @@ def _run_zomato_session(
     warm_len = 0
     warm_title = ""
     api_log = []
+    disc_log = []
     stats_lock = threading.Lock()
     stats = {"menus_tried": 0, "menus_ok": 0, "sample_dish": ""}
     req_timeout = 5 if proxy_url else 6
+    page_city_id = None
 
     try:
         warm = session.get(
@@ -1112,15 +1196,20 @@ def _run_zomato_session(
         m_title = re.search(r"<title[^>]*>(.*?)</title>", warm_body, flags=re.I | re.S)
         if m_title:
             warm_title = re.sub(r"\s+", " ", m_title.group(1)).strip()[:40]
-        m_csrf = re.search(r'"csrfToken"\s*:\s*"([^"]+)"', warm_body)
-        if m_csrf:
-            html_csrf = m_csrf.group(1)
+
+        page_meta = _extract_zomato_page_meta(warm_body, str(warm.url), city_slug)
+        if page_meta["city_slug"]:
+            city_slug = page_meta["city_slug"]
+        page_city_id = page_meta["city_id"]
+        html_csrf = page_meta["csrf"]
     except Exception as e:
         warm_status = -1
         warm_err = str(e)[:100]
 
-    # Fast-fail when datacenter IP is blocked (403/429) so we switch to proxy immediately
-    if warm_status in (403, 429) and not proxy_url:
+    # Treat response as real (no slow proxy retry) if we got full HTML page
+    is_blocked = warm_status in (403, 429, -1) or (warm_status == 200 and warm_len < 15000)
+
+    if is_blocked and warm_status in (403, 429) and not proxy_url:
         try:
             probe = curl_requests.get(
                 "https://www.zomato.com/webroutes/location/search?q=india",
@@ -1129,17 +1218,18 @@ def _run_zomato_session(
                 timeout=3.5,
             )
             if probe.status_code != 200 or "locationSuggestions" not in (probe.text or ""):
-                return items, warm_status, f"blocked_probe_{probe.status_code} len={warm_len} title={warm_title!r}"
+                return items, warm_status, f"blocked_probe_{probe.status_code} len={warm_len} title={warm_title!r}", True
+            is_blocked = False
         except Exception as e:
-            return items, warm_status, f"blocked_probe_err_{str(e)[:60]} len={warm_len}"
+            return items, warm_status, f"blocked_probe_err_{str(e)[:60]} len={warm_len}", True
 
-    def record_api_err(url: str, tag: str):
+    def record_log(bucket: list, url: str, tag: str, cap: int = 6):
         path = urllib.parse.urlparse(url).path
         with stats_lock:
-            if len(api_log) < 6:
-                api_log.append(f"{path}:{tag}")
+            if len(bucket) < cap:
+                bucket.append(f"{path}:{tag}")
 
-    def z_get(url: str, is_api: bool = False) -> str:
+    def z_get(url: str, is_api: bool = False, is_disc: bool = False) -> str:
         csrf_tok = session.cookies.get("csrf") or session.cookies.get("csrftoken") or html_csrf
         headers = {
             "Accept": "application/json, text/plain, */*" if is_api else "text/html,application/xhtml+xml,*/*",
@@ -1150,93 +1240,87 @@ def _run_zomato_session(
             headers["x-requested-with"] = "XMLHttpRequest"
             if csrf_tok:
                 headers["x-zomato-csrft"] = csrf_tok
+        target_log = disc_log if is_disc else api_log
         try:
             r = session.get(url, headers=headers, timeout=req_timeout)
             if r.status_code == 403 and not is_api and not proxy_url:
                 r = curl_requests.get(url, headers=headers, impersonate="safari15_5", timeout=req_timeout)
             if r.status_code != 200:
-                record_api_err(url, str(r.status_code))
+                record_log(target_log, url, str(r.status_code))
                 return ""
             txt = r.text or ""
-            if is_api and not txt.strip().startswith("{"):
-                record_api_err(url, f"nonjson({len(txt)})")
+            stripped = txt.strip()
+            if is_api and not stripped.startswith(("{", "[")):
+                record_log(target_log, url, f"html({len(txt)})")
                 return ""
             return txt
         except Exception as e:
-            record_api_err(url, f"err({type(e).__name__})")
+            record_log(target_log, url, f"err({type(e).__name__})")
             return ""
 
-    city_id = None
-    entity_id = None
+    # Resolve real Zomato delivery_subzone_id / entity_id using actual location/search schema
+    city_id = page_city_id
+    entity_id = page_city_id
     entity_type = "city"
-    gps_sub_slug = ""
+    loc_label = ""
     loc_ok = False
+    area_hint = (target_areas[0] if target_areas else (area.split(",")[0] if area else location)).strip()
 
-    # Resolve canonical Zomato city_slug, city_id, and entity dynamically
-    loc_queries = []
-    if lat is not None and lng is not None:
-        loc_queries.append(f"https://www.zomato.com/webroutes/location/search?lat={lat}&lon={lng}")
-    if live_cities:
-        lc_q = urllib.parse.quote(live_cities[0].replace("-", " "))
-        loc_queries.append(f"https://www.zomato.com/webroutes/location/search?q={lc_q}")
-    if location:
+    loc_q_str = urllib.parse.quote(f"{area_hint} {location}".strip())
+    loc_queries = [f"https://www.zomato.com/webroutes/location/search?q={loc_q_str}"]
+    if location and area_hint.lower() != location.lower():
         loc_queries.append(f"https://www.zomato.com/webroutes/location/search?q={urllib.parse.quote(location)}")
-    if locality_slugs:
-        first_loc_text = locality_slugs[0].replace("-", " ")
-        loc_q_str = urllib.parse.quote(f"{first_loc_text} {location}".strip())
-        loc_queries.append(f"https://www.zomato.com/webroutes/location/search?q={loc_q_str}")
 
     for lq in dict.fromkeys(loc_queries):
-        loc_raw = z_get(lq, is_api=True)
+        loc_raw = z_get(lq, is_api=True, is_disc=True)
         if loc_raw and loc_raw.strip().startswith("{"):
             try:
                 loc_data = json.loads(loc_raw)
                 sugs = loc_data.get("locationSuggestions") or loc_data.get("suggestions") or []
-                if sugs:
+                best_loc = _pick_best_zomato_location(sugs, area_hint, lat, lng)
+                if best_loc:
                     loc_ok = True
-                    best_loc = sugs[0]
+                    subzone_id = int(best_loc.get("delivery_subzone_id") or 0)
                     city_id = best_loc.get("city_id") or best_loc.get("cityId") or city_id
-                    entity_id = best_loc.get("entity_id") or best_loc.get("entityId") or city_id
-                    entity_type = best_loc.get("entity_type") or best_loc.get("entityType") or "city"
-                    order_u = (best_loc.get("order_url") or "").strip("/")
-                    if order_u:
-                        parts = order_u.split("/")
-                        if parts and parts[0]:
-                            city_slug = parts[0].lower()
-                        if len(parts) >= 2 and parts[1] not in ("delivery", "restaurants"):
-                            gps_sub_slug = parts[1].replace("-restaurants", "").lower()
-                            if gps_sub_slug and gps_sub_slug not in locality_slugs:
-                                locality_slugs.insert(0, gps_sub_slug)
+                    if subzone_id > 0:
+                        entity_id = subzone_id
+                        entity_type = "subzone"
+                    else:
+                        entity_id = best_loc.get("entity_id") or best_loc.get("entityId") or entity_id
+                        entity_type = best_loc.get("entity_type") or entity_type
+                    loc_label = clean_name(best_loc.get("entity_title") or best_loc.get("display_title") or "")
+                    if loc_label:
+                        for ls in _expand_area_text_to_slugs(loc_label):
+                            if ls not in locality_slugs:
+                                locality_slugs.insert(0, ls)
                     break
             except Exception:
                 pass
 
-    raw_city_candidates = [city_slug]
-    if gps_sub_slug:
-        raw_city_candidates.append(gps_sub_slug)
-    if location:
-        raw_city_candidates.append(_sanitize_city_slug(location, brand))
-    for lc in (live_cities or []):
-        raw_city_candidates.append(_sanitize_city_slug(lc, brand))
-    city_slug_options = _dedupe_slugs(raw_city_candidates)[:4]
+    city_slug_options = _dedupe_slugs(
+        [city_slug, _sanitize_city_slug(location, brand)]
+        + [_sanitize_city_slug(lc, brand) for lc in (live_cities or [])]
+    )[:3]
 
     top_loc_text = locality_slugs[0].replace("-", " ") if locality_slugs else location
 
     def fetch_discovery_raw(task_tuple):
         kind, url_or_path, is_local = task_tuple
         if kind == "suggest":
-            raw = z_get(url_or_path, is_api=True)
+            raw = z_get(url_or_path, is_api=True, is_disc=True)
         else:
             enc_path = urllib.parse.quote(url_or_path)
-            raw = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={enc_path}", is_api=True)
-        return kind, is_local, raw
+            raw = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={enc_path}", is_api=True, is_disc=True)
+        return kind, url_or_path, is_local, raw
 
     def make_suggest_url(sq: str) -> str:
         params = f"q={urllib.parse.quote(sq)}"
         if lat is not None and lng is not None:
             params += f"&lat={lat}&lon={lng}"
         if city_id:
-            params += f"&cityId={city_id}&entityType={entity_type}&entityId={entity_id}"
+            params += f"&cityId={city_id}"
+        if entity_id:
+            params += f"&entityType={urllib.parse.quote(str(entity_type))}&entityId={entity_id}"
         return f"https://www.zomato.com/webroutes/search/autoSuggest?{params}"
 
     brand_tasks = []
@@ -1261,22 +1345,27 @@ def _run_zomato_session(
     seen_brand_urls = set()
     general_outlets = []
     seen_gen_urls = set()
+    disc_sample = ""
 
     all_tasks = [("b", t) for t in brand_tasks] + [("g", t) for t in gen_tasks]
     if all_tasks:
         with ThreadPoolExecutor(max_workers=6) as pool:
             disc_results = list(pool.map(lambda x: (x[0], fetch_discovery_raw(x[1])), all_tasks))
-        for bucket, (_kind, is_local, raw) in disc_results:
+        for bucket, (_kind, src_u, is_local, raw) in disc_results:
             if not raw or not raw.strip().startswith("{"):
                 continue
             try:
                 parsed = json.loads(raw)
+                if not disc_sample and _kind == "suggest":
+                    disc_sample = f"{list(parsed.keys())[:4]} len={len(raw)}"
                 if bucket == "b":
                     _collect_zomato_outlets_from_json(parsed, brand_outlets, seen_brand_urls, from_local_page=is_local)
                 else:
                     _collect_zomato_outlets_from_json(parsed, general_outlets, seen_gen_urls, from_local_page=is_local)
             except Exception:
                 pass
+
+    real_gen_count = len(general_outlets)
 
     for pe in (peer_entries or [])[:6]:
         pb_name = pe["name"]
@@ -1327,12 +1416,12 @@ def _run_zomato_session(
         order_path = urllib.parse.urlparse(store_url).path
         enc_order = urllib.parse.quote(order_path)
         raw_data = z_get(f"https://www.zomato.com/webroutes/getPage?page_url={enc_order}", is_api=True)
-        is_blocked = bool(raw_data and "does not deliver" in raw_data.lower())
+        is_blocked_msg = bool(raw_data and "does not deliver" in raw_data.lower())
         all_dishes, meta = _extract_zomato_menu_and_meta(raw_data) if raw_data else ([], {})
         if not all_dishes:
             raw_html = z_get(store_url, is_api=False)
             if raw_html and "does not deliver" in raw_html.lower():
-                is_blocked = True
+                is_blocked_msg = True
             all_dishes, meta_h = _extract_zomato_menu_and_meta(raw_html) if raw_html else ([], {})
             if meta_h.get("lat") and not meta.get("lat"):
                 meta = meta_h
@@ -1350,7 +1439,7 @@ def _run_zomato_session(
         return {
             "url": store_url,
             "dishes": all_dishes,
-            "is_blocked": is_blocked,
+            "is_blocked": is_blocked_msg,
             "is_open": meta.get("is_open", True),
             "meta": meta,
             "dist_km": dist_km,
@@ -1372,7 +1461,7 @@ def _run_zomato_session(
 
         for suffix in ("", "-1"):
             for c_sl in city_slug_options[:3]:
-                for loc_s in locality_slugs[:12]:
+                for loc_s in locality_slugs[:10]:
                     for bv in b_variants:
                         u = f"https://www.zomato.com/{c_sl}/{bv}{suffix}-{loc_s}/order"
                         if u not in seen_c:
@@ -1389,7 +1478,7 @@ def _run_zomato_session(
         for res in fetched_list:
             store_url = res["url"]
             all_dishes = res["dishes"]
-            is_blocked = res["is_blocked"]
+            is_blocked_msg = res["is_blocked"]
             is_open = res["is_open"]
             meta = res["meta"]
             dist_km = res["dist_km"]
@@ -1409,19 +1498,19 @@ def _run_zomato_session(
 
             matches.sort(key=lambda x: dish_rank_key(x["name"], dish, x["price"]))
             loc_rank = url_locality_rank(store_url)
-            loc_label = meta.get("locality") or ""
-            if not loc_label:
+            disp_loc = meta.get("locality") or loc_label
+            if not disp_loc:
                 slug_body = _extract_zomato_rest_slug(store_url)
                 for ls in locality_slugs:
                     if ls in slug_body:
-                        loc_label = ls.replace("-", " ").title()
+                        disp_loc = ls.replace("-", " ").title()
                         break
 
             base_brand = actual_name or format_brand_display(brand)
-            disp_brand = format_rest_with_locality(base_brand, loc_label)
+            disp_brand = format_rest_with_locality(base_brand, disp_loc)
 
             valid_outlets.append({
-                "rank": (0 if is_open else 1, 1 if is_blocked else 0, round(dist_km, 1), loc_rank),
+                "rank": (0 if is_open else 1, 1 if is_blocked_msg else 0, round(dist_km, 1), loc_rank),
                 "disp_brand": disp_brand,
                 "dist_km": dist_km,
                 "is_open": is_open,
@@ -1451,8 +1540,8 @@ def _run_zomato_session(
 
     # Step 4: Other Local Zomato Restaurants (within 8 km)
     if general_outlets:
-        peer_list = [o for o in general_outlets if o.get("is_peer")]
         organic_list = [o for o in general_outlets if not o.get("is_peer")]
+        peer_list = [o for o in general_outlets if o.get("is_peer")]
         organic_list.sort(key=outlet_proximity_score)
 
         to_check = []
@@ -1479,12 +1568,12 @@ def _run_zomato_session(
                 if added >= cap:
                     break
 
+        enqueue_outlets(organic_list, 5)
         enqueue_outlets(peer_list, 5)
-        enqueue_outlets(organic_list, 4)
 
         if to_check:
             with ThreadPoolExecutor(max_workers=7) as pool:
-                fetched_gen = list(pool.map(lambda pair: (pair[1], fetch_outlet_menu(pair[0])), to_check[:9]))
+                fetched_gen = list(pool.map(lambda pair: (pair[1], fetch_outlet_menu(pair[0])), to_check[:10]))
             for rest_title, res in fetched_gen:
                 dishes_found = res["dishes"]
                 meta = res["meta"]
@@ -1503,8 +1592,8 @@ def _run_zomato_session(
                     final_title = meta.get("name") or rest_title
                     if brand and brands_are_same(final_title, brand):
                         continue
-                    loc_label = meta.get("locality") or ""
-                    final_title = format_rest_with_locality(final_title, loc_label)
+                    disp_loc = meta.get("locality") or ""
+                    final_title = format_rest_with_locality(final_title, disp_loc)
                     items.append({
                         "app": "Zomato",
                         "query_dish": dish,
@@ -1521,15 +1610,15 @@ def _run_zomato_session(
                     })
 
     diag = (
-        f"len={warm_len} csrf={bool(html_csrf)} title={warm_title!r} "
-        f"loc_ok={loc_ok} city={city_slug}/{city_id} loc={locality_slugs[:3]} "
-        f"b_out={len(brand_outlets)} g_out={len(general_outlets)} "
-        f"menus={stats['menus_ok']}/{stats['menus_tried']} sample={stats['sample_dish']!r} "
-        f"errs={api_log}"
+        f"len={warm_len} csrf={bool(html_csrf)} loc_ok={loc_ok} "
+        f"city={city_slug}/cid={city_id}/ent={entity_type}:{entity_id} loc_lbl={loc_label!r} "
+        f"slugs={locality_slugs[:4]} b_out={len(brand_outlets)} g_real={real_gen_count} "
+        f"menus={stats['menus_ok']}/{stats['menus_tried']} disc={disc_log} disc_s={disc_sample!r} "
+        f"errs={api_log[:4]}"
     )
     if warm_err:
         diag += f" warm_err={warm_err}"
-    return items, warm_status, diag
+    return items, warm_status, diag, is_blocked
 
 
 def _fetch_zomato_sync(
@@ -1544,20 +1633,16 @@ def _fetch_zomato_sync(
     live_cities: list = None,
     peer_entries: list = None,
 ):
-    items, warm_status, warm_diag = _run_zomato_session(
+    items, warm_status, warm_diag, is_blocked = _run_zomato_session(
         dish, location, brand, area, lat, lng, target_areas, live_areas, live_cities, peer_entries, proxy_url=""
     )
-    print(f"Zomato direct attempt: status={warm_status}, items={len(items)}, {warm_diag}")
+    print(f"Zomato direct attempt: status={warm_status}, items={len(items)}, blocked={is_blocked}, {warm_diag}")
 
-    # Skip slow proxy retry when menus actually loaded (means IP works, dish didn't match)
-    should_try_proxy = (not items) and (
-        warm_status in (403, 429, -1)
-        or "menus=0/" in warm_diag
-    )
-    if should_try_proxy:
+    # Only pay proxy latency when direct IP is genuinely blocked/challenged
+    if not items and is_blocked:
         proxy_url = _get_working_zomato_proxy()
         if proxy_url:
-            items, p_status, p_diag = _run_zomato_session(
+            items, p_status, p_diag, _ = _run_zomato_session(
                 dish, location, brand, area, lat, lng, target_areas, live_areas, live_cities, peer_entries, proxy_url=proxy_url
             )
             print(f"Zomato proxy attempt ({proxy_url}): status={p_status}, items={len(items)}, {p_diag}")
