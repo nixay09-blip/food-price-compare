@@ -143,6 +143,18 @@ def get_short_brand_query(brand: str, dish: str) -> str:
     return " ".join(combined)
 
 
+def _is_exact_brand_match(rest_name: str, brand: str) -> bool:
+    if not (brand or "").strip():
+        return True
+    r_tokens = canonical_brand_key(rest_name).split()
+    b_tokens = canonical_brand_key(brand).split()
+    if not r_tokens or not b_tokens:
+        return False
+    if len(r_tokens) > len(b_tokens) and r_tokens[-len(b_tokens):] == b_tokens:
+        return False
+    return brands_are_same(rest_name, brand)
+
+
 # ---------------- DYNAMIC DISH MATCHING ----------------
 def _stem(word: str) -> str:
     w = (word or "").lower().strip()
@@ -556,7 +568,7 @@ def pick_swiggy_items(candidates: list, dish: str, brand: str = "", limit: int =
     if brand.strip():
         brand_pool = [
             c for c in valid_pool
-            if brands_are_same(c.get("raw_restaurant", c["restaurant"]), brand)
+            if _is_exact_brand_match(c.get("raw_restaurant", c["restaurant"]), brand)
         ]
         if brand_pool:
             brand_pool.sort(
@@ -678,14 +690,14 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
             extract_swiggy_candidates(data_b, cand_b, area_counter, city_counter, raw_city_slug, lat, lng, location, area, brand)
             picked_b = pick_swiggy_items(cand_b, dish, brand=brand, limit=4)
             add_items(picked_b)
-            has_target_brand = any(brands_are_same(it["restaurant"], brand) for it in results)
+            has_target_brand = any(_is_exact_brand_match(it["restaurant"], brand) for it in results)
 
         if not has_target_brand:
             data_r = call_search(brand, tab="RESTAURANT")
             if data_r and not is_swiggy_unserviceable(data_r):
                 rests = []
                 extract_swiggy_restaurants(data_r, rests, set(), area_counter, city_counter, lat, lng, brand)
-                matching_rests = [r for r in rests if brands_are_same(r["info"].get("name", ""), brand)]
+                matching_rests = [r for r in rests if _is_exact_brand_match(r["info"].get("name", ""), brand)]
                 matching_rests.sort(key=lambda r: (0 if r["is_open"] else 1, r["distance_km"]))
 
                 for r_obj in matching_rests[:2]:
@@ -1404,7 +1416,7 @@ def _run_zomato_session(
         is_guessed = 1 if outlet_dict.get("is_guessed") else 0
         has_suffix_num = 1 if re.search(r"-\d+-[a-z]", outlet_dict["url"]) else 0
         eff_dist = gps_dist if gps_dist != 99.0 else (1.0 + loc_rank * 0.4 if loc_rank < 12 else 50.0)
-        return (is_far, is_guessed, has_suffix_num, round(eff_dist, 1), loc_rank)
+        return (is_guessed, is_far, has_suffix_num, round(eff_dist, 1), loc_rank)
 
     def fetch_outlet_menu(store_url: str) -> dict:
         order_path = urllib.parse.urlparse(store_url).path
@@ -1439,7 +1451,7 @@ def _run_zomato_session(
             "dist_km": dist_km,
         }
 
-    # Step 3: Target Brand Lookup (real b_out URLs always sorted BEFORE guessed URLs)
+    # Step 3: Target Brand Lookup (real b_out URLs guaranteed ahead of guessed URLs)
     if brand:
         b_variants = _brand_slug_variants(brand)
         candidate_objs = []
@@ -1448,7 +1460,7 @@ def _run_zomato_session(
         for o in brand_outlets:
             slug_part = _extract_zomato_rest_slug(o["url"])
             url_brand_ok = any(slug_part.startswith(bv + "-") or slug_part == bv for bv in b_variants)
-            name_brand_ok = bool(o.get("name") and brands_are_same(o["name"], brand))
+            name_brand_ok = bool(o.get("name") and _is_exact_brand_match(o["name"], brand))
             if (url_brand_ok or name_brand_ok) and o["url"] not in seen_c:
                 seen_c.add(o["url"])
                 candidate_objs.append(o)
@@ -1463,7 +1475,9 @@ def _run_zomato_session(
                             candidate_objs.append({"url": u, "name": "", "lat": None, "lng": None, "is_guessed": True})
 
         candidate_objs.sort(key=outlet_proximity_score)
-        ordered_urls = [c["url"] for c in candidate_objs[:16]]
+        real_objs = [c for c in candidate_objs if not c.get("is_guessed")]
+        guessed_objs = [c for c in candidate_objs if c.get("is_guessed")]
+        ordered_urls = [c["url"] for c in (real_objs[:10] + guessed_objs[:6])]
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             fetched_list = list(pool.map(fetch_outlet_menu, ordered_urls))
@@ -1483,7 +1497,7 @@ def _run_zomato_session(
                 continue
 
             actual_name = meta.get("name") or ""
-            if actual_name and not brands_are_same(actual_name, brand):
+            if actual_name and not _is_exact_brand_match(actual_name, brand):
                 continue
 
             matches = filter_matching_dishes(all_dishes, dish, name_key="name")
@@ -1554,7 +1568,7 @@ def _run_zomato_session(
                 r_key = canonical_brand_key(rest_title)
                 if not r_key or r_key in seen_rest:
                     continue
-                if brand and brands_are_same(rest_title, brand):
+                if brand and _is_exact_brand_match(rest_title, brand):
                     continue
                 seen_rest.add(r_key)
                 to_check.append((store_url, rest_title))
@@ -1584,7 +1598,7 @@ def _run_zomato_session(
                     matches.sort(key=lambda x: dish_rank_key(x["name"], dish, x["price"]))
                     best = matches[0]
                     final_title = meta.get("name") or rest_title
-                    if brand and brands_are_same(final_title, brand):
+                    if brand and _is_exact_brand_match(final_title, brand):
                         continue
                     disp_loc = meta.get("locality") or ""
                     final_title = format_rest_with_locality(final_title, disp_loc)
@@ -1663,7 +1677,7 @@ async def fetch_all_prices(dish: str, location: str, brand: str = "", lat=None, 
         loc_r = (it.get("locality") or "").strip()
         if not base_r:
             continue
-        if brand and brands_are_same(base_r, brand):
+        if brand and _is_exact_brand_match(base_r, brand):
             if loc_r and loc_r not in target_areas:
                 target_areas.append(loc_r)
             continue
