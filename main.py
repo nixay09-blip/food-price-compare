@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import json
 import os
@@ -42,18 +43,23 @@ BROWSER_UA = (
     "Chrome/131.0.0.0 Safari/537.36"
 )
 
+SWIGGY_ORIGIN = "https://www.swiggy.com"
+SWIGGY_REFERER = f"{SWIGGY_ORIGIN}/"
+
 SWIGGY_HEADERS = {
     "User-Agent": BROWSER_UA,
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "en-IN,en;q=0.9",
     "Accept-Encoding": "gzip",
-    "Referer": "https://www.swiggy.com/",
-    "Origin": "https://www.swiggy.com",
+    "Referer": SWIGGY_REFERER,
+    "Origin": SWIGGY_ORIGIN,
     "x-requested-with": "XMLHttpRequest",
 }
 
 COMPARE_CACHE = {}
 CACHE_TTL_SECONDS = 600
+_SWIGGY_COOKIE_CACHE = {"cookies": {}, "ts": 0.0}
+_GP_COOLDOWN_UNTIL = 0.0
 
 
 class CompareRequest(BaseModel):
@@ -66,7 +72,7 @@ class CompareRequest(BaseModel):
     force_refresh: Optional[bool] = False
 
 
-def _http_get_json(url: str, headers: Optional[dict] = None, timeout: float = 4.0) -> Optional[dict]:
+def _http_get_json(url: str, headers: Optional[dict] = None, timeout: float = 3.5) -> Optional[dict]:
     req_headers = {
         "User-Agent": BROWSER_UA,
         "Accept": "application/json, text/plain, */*",
@@ -83,45 +89,73 @@ def _http_get_json(url: str, headers: Optional[dict] = None, timeout: float = 4.
             raw = raw_bytes.decode("utf-8", errors="ignore").strip()
             if raw.startswith("{") or raw.startswith("["):
                 return json.loads(raw)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"HTTP GET warning ({url[:70]}): {e}")
     return None
 
 
-def _swiggy_get_json(url: str, timeout: float = 4.0) -> Optional[dict]:
+def _get_swiggy_cookies() -> dict:
+    now = time.time()
+    if _SWIGGY_COOKIE_CACHE["cookies"] and (now - _SWIGGY_COOKIE_CACHE["ts"] < 900):
+        return _SWIGGY_COOKIE_CACHE["cookies"]
+    if curl_requests is None:
+        return {}
+    try:
+        r = curl_requests.get(
+            SWIGGY_REFERER,
+            impersonate="chrome",
+            timeout=2.8,
+        )
+        cookies = dict(r.cookies)
+        if cookies:
+            _SWIGGY_COOKIE_CACHE["cookies"] = cookies
+            _SWIGGY_COOKIE_CACHE["ts"] = now
+        return cookies
+    except Exception as e:
+        print(f"Swiggy cookie warmup warning: {e}")
+        return {}
+
+
+def _swiggy_get_json(url: str, timeout: float = 3.0) -> Optional[dict]:
+    # Try urllib first (fast)
     data = _http_get_json(url, headers=SWIGGY_HEADERS, timeout=timeout)
-    if data:
+    if data and isinstance(data, dict):
         return data
+
+    # Fallback: curl_cffi with Chrome TLS fingerprint + warmed cookies
     if curl_requests is not None:
+        cookies = _get_swiggy_cookies()
         try:
             r = curl_requests.get(
                 url,
                 headers={
                     "Accept": "application/json, text/plain, */*",
                     "Accept-Language": "en-IN,en;q=0.9",
-                    "Referer": "https://www.swiggy.com/",
-                    "Origin": "https://www.swiggy.com",
+                    "Referer": SWIGGY_REFERER,
+                    "Origin": SWIGGY_ORIGIN,
+                    "x-requested-with": "XMLHttpRequest",
                 },
+                cookies=cookies,
                 impersonate="chrome",
                 timeout=timeout,
             )
-            if r.status_code == 200:
-                txt = (r.text or "").strip()
-                if txt.startswith("{"):
-                    return json.loads(txt)
-        except Exception:
-            pass
+            txt = (r.text or "").strip()
+            print(f"Swiggy API status={r.status_code} len={len(txt)} path={urllib.parse.urlparse(url).path}")
+            if r.status_code == 200 and txt.startswith("{"):
+                return json.loads(txt)
+        except Exception as e:
+            print(f"Swiggy curl_cffi error ({url[:70]}): {e}")
     return None
 
 
-def _call_gemini_json_list(prompt: str, max_items: int = 5) -> list:
+def _call_gemini_json_list(prompt: str, max_items: int = 5, timeout: float = 2.4) -> list:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return []
 
     payload = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 140},
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 140},
     }).encode("utf-8")
 
     for model in ("gemini-2.5-flash", "gemini-2.0-flash"):
@@ -133,7 +167,7 @@ def _call_gemini_json_list(prompt: str, max_items: int = 5) -> list:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = json.loads(resp.read().decode("utf-8", errors="ignore"))
                 txt = raw["candidates"][0]["content"]["parts"][0]["text"]
                 m = re.search(r"\[.*?\]", txt, flags=re.S)
@@ -145,22 +179,24 @@ def _call_gemini_json_list(prompt: str, max_items: int = 5) -> list:
                         if s and s not in out:
                             out.append(s)
                     return out[:max_items]
-        except Exception:
+        except Exception as e:
+            print(f"Gemini ({model}) warning: {e}")
             continue
     return []
 
 
 def _swiggy_place_suggest_sync(query: str) -> list:
     url = (
-        "https://www.swiggy.com/dapi/misc/place-autocomplete"
+        f"{SWIGGY_ORIGIN}/dapi/misc/place-autocomplete"
         f"?input={urllib.parse.quote(query)}&types="
     )
-    data = _swiggy_get_json(url, timeout=4.0)
-    if not data or not isinstance(data.get("data"), list):
+    data = _swiggy_get_json(url, timeout=2.8)
+    raw_list = (data or {}).get("data")
+    if not isinstance(raw_list, list) or not raw_list:
         return []
 
     out = []
-    for item in data["data"][:8]:
+    for item in raw_list[:8]:
         desc = (item.get("description") or "").strip()
         if not desc:
             continue
@@ -193,10 +229,10 @@ def _swiggy_place_resolve_sync(place_id: str, text: str = "") -> Optional[dict]:
     if not place_id:
         return None
     url = (
-        "https://www.swiggy.com/dapi/misc/address-recommend"
+        f"{SWIGGY_ORIGIN}/dapi/misc/address-recommend"
         f"?place_id={urllib.parse.quote(place_id)}"
     )
-    data = _swiggy_get_json(url, timeout=4.0)
+    data = _swiggy_get_json(url, timeout=3.5)
     items = (data or {}).get("data") or []
     if not items:
         return None
@@ -224,12 +260,12 @@ def _swiggy_place_resolve_sync(place_id: str, text: str = "") -> Optional[dict]:
     }
 
 
-def _arcgis_suggest_sync(q: str) -> list:
+def _arcgis_suggest_sync(q: str, max_sug: int = 6) -> list:
     url = (
         "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/suggest"
-        f"?f=json&countryCode=IND&maxSuggestions=6&text={urllib.parse.quote(q)}"
+        f"?f=json&countryCode=IND&maxSuggestions={max_sug}&text={urllib.parse.quote(q)}"
     )
-    data = _http_get_json(url, timeout=3.5)
+    data = _http_get_json(url, timeout=2.8)
     if not data:
         return []
 
@@ -265,7 +301,7 @@ def _arcgis_resolve_sync(text: str, magic_key: str = "") -> Optional[dict]:
 
     data = _http_get_json(
         f"https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?{params}",
-        timeout=4.0,
+        timeout=3.5,
     )
     if not data:
         return None
@@ -295,6 +331,38 @@ def _arcgis_resolve_sync(text: str, magic_key: str = "") -> Optional[dict]:
         "lat": round(float(loc["y"]), 5),
         "lng": round(float(loc["x"]), 5),
     }
+
+
+def _is_short_form(q: str) -> bool:
+    cleaned = re.sub(r"[^a-zA-Z0-9\s]", "", q or "").strip()
+    words = cleaned.split()
+    return len(words) == 1 and 2 <= len(cleaned) <= 7 and not cleaned.isdigit()
+
+
+def _ai_expand_place_and_search_sync(query: str) -> list:
+    prompt = (
+        f'A user typed "{query}" in an Indian food delivery location search box. '
+        "If this is an acronym or short form for a real Indian college, school, station, tech park, landmark, or neighborhood, "
+        "return up to 3 exact full place names including their city in India. "
+        "If it is already a full city or area name, return []. "
+        'Respond ONLY as a valid JSON array of strings.'
+    )
+    expanded = _call_gemini_json_list(prompt, max_items=3, timeout=2.2)
+    if not expanded:
+        return []
+
+    print(f"AI place expansion for '{query}': {expanded}")
+    merged, seen = [], set()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(lambda name: _arcgis_suggest_sync(name, max_sug=2), expanded))
+
+    for batch in results:
+        for item in batch:
+            key = f"{item['label'].lower()}|{item['sublabel'][:24].lower()}"
+            if key not in seen:
+                seen.add(key)
+                merged.append(item)
+    return merged[:5]
 
 
 def _build_direct_options(brand: str, dish: str) -> list:
@@ -369,10 +437,10 @@ async def suggest_dish(q: str = "", lat: float = 19.0760, lng: float = 72.8777):
 
     def fetch_live_swiggy_dishes():
         url = (
-            "https://www.swiggy.com/dapi/restaurants/search/suggest"
+            f"{SWIGGY_ORIGIN}/dapi/restaurants/search/suggest"
             f"?lat={lat}&lng={lng}&str={urllib.parse.quote(query)}&trackingId=null"
         )
-        data = _swiggy_get_json(url, timeout=3.0)
+        data = _swiggy_get_json(url, timeout=2.8)
         out = []
         if data:
             for s in data.get("data", {}).get("suggestions", []):
@@ -415,10 +483,10 @@ async def suggest_brand(q: str = "", lat: float = 19.0760, lng: float = 72.8777)
 
     def fetch_live_swiggy_brands():
         url = (
-            "https://www.swiggy.com/dapi/restaurants/search/suggest"
+            f"{SWIGGY_ORIGIN}/dapi/restaurants/search/suggest"
             f"?lat={lat}&lng={lng}&str={urllib.parse.quote(query)}&trackingId=null"
         )
-        data = _swiggy_get_json(url, timeout=3.0)
+        data = _swiggy_get_json(url, timeout=2.8)
         out = []
         if data:
             for s in data.get("data", {}).get("suggestions", []):
@@ -454,25 +522,33 @@ async def suggest_brand(q: str = "", lat: float = 19.0760, lng: float = 72.8777)
 
 @app.get("/api/suggest/location")
 async def suggest_location(q: str = ""):
+    global _GP_COOLDOWN_UNTIL
     query = (q or "").strip()
     if len(query) < 2:
         return {"suggestions": []}
 
-    # 1. Primary: Swiggy Live Place Autocomplete (exact Indian college/landmark/short-form match)
+    # 1. Primary: Swiggy Live Place Autocomplete (exact match like Swiggy app)
     swiggy_res = await asyncio.to_thread(_swiggy_place_suggest_sync, query)
     if swiggy_res:
+        print(f"Location source=swiggy q='{query}' count={len(swiggy_res)}")
         return {"suggestions": swiggy_res}
 
-    # 2. Secondary: Google Places (if configured and under quota)
+    # 2. Secondary: Google Places (skip temporarily if hitting 429)
     places_key = os.getenv("GOOGLE_PLACES_API_KEY", "").strip()
-    if places_key:
+    if places_key and time.time() >= _GP_COOLDOWN_UNTIL:
         def fetch_google_places():
+            global _GP_COOLDOWN_UNTIL
             url = (
                 "https://maps.googleapis.com/maps/api/place/autocomplete/json"
                 f"?input={urllib.parse.quote(query)}&components=country:in&key={places_key}"
             )
-            data = _http_get_json(url, timeout=2.5)
-            if not data or data.get("status") not in ("OK", "ZERO_RESULTS"):
+            data = _http_get_json(url, timeout=2.0)
+            if not data:
+                return None
+            if data.get("status") == "OVER_QUERY_LIMIT":
+                _GP_COOLDOWN_UNTIL = time.time() + 600
+                return None
+            if data.get("status") not in ("OK", "ZERO_RESULTS"):
                 return None
             out = []
             for p in data.get("predictions", [])[:6]:
@@ -495,10 +571,26 @@ async def suggest_location(q: str = ""):
 
         gp_res = await asyncio.to_thread(fetch_google_places)
         if gp_res:
+            print(f"Location source=google_places q='{query}' count={len(gp_res)}")
             return {"suggestions": gp_res}
 
-    # 3. Fallback: ArcGIS
+    # 3. Fallback: AI short-form expansion + ArcGIS (in parallel for speed)
+    if _is_short_form(query):
+        ai_res, arc_res = await asyncio.gather(
+            asyncio.to_thread(_ai_expand_place_and_search_sync, query),
+            asyncio.to_thread(_arcgis_suggest_sync, query),
+        )
+        merged, seen = [], set()
+        for it in (ai_res + arc_res):
+            key = f"{it['label'].lower()}|{it['sublabel'][:24].lower()}"
+            if key not in seen:
+                seen.add(key)
+                merged.append(it)
+        print(f"Location source=ai+arcgis q='{query}' ai={len(ai_res)} arc={len(arc_res)}")
+        return {"suggestions": merged[:6]}
+
     arc_res = await asyncio.to_thread(_arcgis_suggest_sync, query)
+    print(f"Location source=arcgis q='{query}' count={len(arc_res)}")
     return {"suggestions": arc_res}
 
 
@@ -582,7 +674,6 @@ async def compare_prices(req: CompareRequest):
 
     lat, lng = req.lat, req.lng
     if lat is None or lng is None:
-        # Try Swiggy place autocomplete first when user presses Enter directly
         sw_list = await asyncio.to_thread(_swiggy_place_suggest_sync, area or location)
         if sw_list and sw_list[0].get("place_id"):
             sw_res = await asyncio.to_thread(_swiggy_place_resolve_sync, sw_list[0]["place_id"], sw_list[0]["full_text"])
