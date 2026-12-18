@@ -57,6 +57,14 @@ SWIGGY_HEADERS = {
     "x-requested-with": "XMLHttpRequest",
 }
 
+NON_ACRONYM_WORDS = {
+    "in", "at", "to", "on", "of", "by", "my", "no", "the", "and", "for",
+    "new", "old", "near", "opp", "road", "marg", "lane", "main", "west",
+    "east", "north", "south", "upper", "lower", "sector", "phase", "block",
+    "plot", "shop", "flat", "city", "town", "area", "mall", "park", "gate",
+    "hotel", "tower", "plaza", "nagar", "vihar", "wadi", "pada", "chowk",
+}
+
 COMPARE_CACHE = {}
 CACHE_TTL_SECONDS = 600
 _AI_CACHE = {}
@@ -76,6 +84,13 @@ class CompareRequest(BaseModel):
     lat: Optional[float] = None
     lng: Optional[float] = None
     force_refresh: Optional[bool] = False
+
+
+def _get_places_api_key() -> str:
+    return (
+        os.getenv("GOOGLE_PLACES_API_KEY", "").strip()
+        or os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
+    )
 
 
 def _read_http_error(err: urllib.error.HTTPError) -> str:
@@ -104,8 +119,7 @@ def _http_get_json(url: str, headers: Optional[dict] = None, timeout: float = 3.
             if raw.startswith("{") or raw.startswith("["):
                 return json.loads(raw)
     except urllib.error.HTTPError as e:
-        snippet = _read_http_error(e)
-        print(f"HTTP {e.code} ({url[:70]}): {snippet}")
+        print(f"HTTP {e.code} ({url[:70]}): {_read_http_error(e)}")
     except Exception as e:
         print(f"HTTP GET warning ({url[:70]}): {e}")
     return None
@@ -204,7 +218,6 @@ def _discover_gemini_models(api_key: str) -> list:
         low = name.lower()
         if any(b in low for b in banned):
             continue
-        # Prioritize ultra-fast flash-lite first, then flash (non-preview/exp), newest version
         has_lite = 1 if "lite" in low else 0
         has_flash = 1 if "flash" in low else 0
         not_exp = 1 if ("-exp" not in low and "preview" not in low) else 0
@@ -226,7 +239,6 @@ def _parse_json_list_from_gemini_resp(raw: dict, max_items: int) -> list:
     if not cands:
         return []
     parts = (cands[0].get("content") or {}).get("parts") or []
-    # Skip internal thought tokens so we only parse the actual JSON output
     txt = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
     if not txt:
         txt = "".join(p.get("text", "") for p in parts).strip()
@@ -243,82 +255,64 @@ def _parse_json_list_from_gemini_resp(raw: dict, max_items: int) -> list:
     return out[:max_items]
 
 
-def _call_gemini_json_list(prompt: str, max_items: int = 5, timeout: float = 3.2, cache_key: str = "") -> list:
+def _call_gemini_json_list(prompt: str, max_items: int = 5, timeout: float = 2.6, cache_key: str = "") -> tuple:
+    """Returns (list_of_strings, from_cache_bool)."""
     now = time.time()
     if cache_key and cache_key in _AI_CACHE:
         ts, cached_vals = _AI_CACHE[cache_key]
         if now - ts < _AI_CACHE_TTL:
-            return cached_vals
+            return cached_vals, True
 
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         print("Gemini skipped: GEMINI_API_KEY not set")
-        return []
+        return [], False
 
     models = _discover_gemini_models(api_key)
     if not models:
-        return []
+        return [], False
 
-    fast_gen_cfg = {
-        "temperature": 0.1,
-        "maxOutputTokens": 256,
-        "responseMimeType": "application/json",
-        "thinkingConfig": {"thinkingBudget": 0},
-    }
-    plain_gen_cfg = {
-        "temperature": 0.1,
-        "maxOutputTokens": 256,
-    }
-
-    def post_once(model_path: str, gen_cfg: dict, req_timeout: float) -> tuple:
-        url = f"https://generativelanguage.googleapis.com/v1beta/{model_path}:generateContent?key={api_key}"
-        payload = json.dumps({
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": gen_cfg,
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        t0 = time.time()
-        with urllib.request.urlopen(req, timeout=req_timeout) as resp:
-            raw = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            ms = int((time.time() - t0) * 1000)
-            return raw, ms
+    # Plain config works cleanly on flash-lite models (~500ms flat, no HTTP 400 retry waste)
+    payload = json.dumps({
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 300},
+    }).encode("utf-8")
 
     for model_name in models[:3]:
         model_path = model_name if model_name.startswith("models/") else f"models/{model_name}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/{model_path}:generateContent?key={api_key}"
         try:
-            raw, ms = post_once(model_path, fast_gen_cfg, timeout)
-            out = _parse_json_list_from_gemini_resp(raw, max_items)
-            print(f"Gemini ({model_name}) OK in {ms}ms -> {len(out)} items")
-            if cache_key and out:
-                _AI_CACHE[cache_key] = (time.time(), out)
-            return out
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            t0 = time.time()
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                ms = int((time.time() - t0) * 1000)
+                out = _parse_json_list_from_gemini_resp(raw, max_items)
+                print(f"Gemini ({model_name}) OK in {ms}ms -> {len(out)} items")
+                if cache_key and out:
+                    _AI_CACHE[cache_key] = (time.time(), out)
+                return out, False
         except urllib.error.HTTPError as e:
-            err_body = _read_http_error(e)
-            print(f"Gemini ({model_name}) HTTP {e.code}: {err_body}")
-            # If thinkingConfig/responseMimeType unsupported on this model, retry once with plain config
-            if e.code == 400:
-                try:
-                    raw, ms = post_once(model_path, plain_gen_cfg, timeout)
-                    out = _parse_json_list_from_gemini_resp(raw, max_items)
-                    print(f"Gemini ({model_name}) plain OK in {ms}ms -> {len(out)} items")
-                    if cache_key and out:
-                        _AI_CACHE[cache_key] = (time.time(), out)
-                    return out
-                except Exception as e2:
-                    print(f"Gemini ({model_name}) plain retry failed: {e2}")
+            print(f"Gemini ({model_name}) HTTP {e.code}: {_read_http_error(e)}")
             if e.code == 404:
                 _GEMINI_MODELS_CACHE["ts"] = 0.0
             continue
         except Exception as e:
-            # Don't burn another 3s+ on sequential timeouts (frontend aborts at 4.5s)
             print(f"Gemini ({model_name}) stopped: {e}")
             break
-    return []
+    return [], False
+
+
+def _extract_city_from_parts(parts: list, fallback: str) -> str:
+    non_pin = [p for p in parts if not re.fullmatch(r"\d{6}", p)]
+    if len(non_pin) >= 2:
+        return non_pin[-2]
+    return non_pin[0] if non_pin else fallback
 
 
 def _parse_swiggy_places(data: Optional[dict]) -> list:
@@ -333,13 +327,15 @@ def _parse_swiggy_places(data: Optional[dict]) -> list:
             continue
         sf = item.get("structured_formatting") or {}
         parts = [p.strip() for p in desc.split(",") if p.strip() and p.strip().lower() != "india"]
-        main = (sf.get("main_text") or (parts[0] if parts else desc)).strip()
+        non_pin = [p for p in parts if not re.fullmatch(r"\d{6}", p)]
+        main = (sf.get("main_text") or (non_pin[0] if non_pin else desc)).strip()
         sub = (sf.get("secondary_text") or (", ".join(parts[1:]) if len(parts) > 1 else "India")).strip()
         terms = [t.get("value", "").strip() for t in (item.get("terms") or []) if t.get("value")]
-        if len(terms) >= 3:
-            city = terms[-3]
-        elif len(parts) >= 2:
-            city = parts[-2]
+        terms_clean = [t for t in terms if t.lower() != "india" and not re.fullmatch(r"\d{6}", t)]
+        if len(terms_clean) >= 2:
+            city = terms_clean[-2]
+        elif len(non_pin) >= 2:
+            city = non_pin[-2]
         else:
             city = main
 
@@ -423,7 +419,7 @@ def _swiggy_place_resolve_sync(place_id: str, text: str = "") -> Optional[dict]:
     return None
 
 
-def _arcgis_suggest_sync(q: str, max_sug: int = 6, timeout: float = 2.2) -> list:
+def _arcgis_suggest_sync(q: str, max_sug: int = 6, timeout: float = 2.0) -> list:
     url = (
         "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/suggest"
         f"?f=json&countryCode=IND&maxSuggestions={max_sug}&text={urllib.parse.quote(q)}"
@@ -440,7 +436,7 @@ def _arcgis_suggest_sync(q: str, max_sug: int = 6, timeout: float = 2.2) -> list
         parts = [p.strip() for p in full_text.split(",") if p.strip() and p.strip().upper() != "IND"]
         main = parts[0] if parts else full_text
         sub = ", ".join(parts[1:]) if len(parts) > 1 else "India"
-        city = parts[-2] if len(parts) >= 2 else main
+        city = _extract_city_from_parts(parts, main)
         out.append({
             "label": main,
             "sublabel": sub,
@@ -455,81 +451,117 @@ def _arcgis_suggest_sync(q: str, max_sug: int = 6, timeout: float = 2.2) -> list
 
 
 def _arcgis_resolve_sync(text: str, magic_key: str = "") -> Optional[dict]:
-    params = (
-        "f=json&countryCode=IND&outFields=City,Nbrhd,Region,Postal,Place_addr,PlaceName"
-        f"&maxLocations=1&SingleLine={urllib.parse.quote(text)}"
-    )
-    if magic_key:
-        params += f"&magicKey={urllib.parse.quote(magic_key)}"
+    def query_once(single_line: str, mk: str = "") -> Optional[dict]:
+        params = (
+            "f=json&countryCode=IND&outFields=City,Nbrhd,Region,Postal,Place_addr,PlaceName"
+            f"&maxLocations=1&SingleLine={urllib.parse.quote(single_line)}"
+        )
+        if mk:
+            params += f"&magicKey={urllib.parse.quote(mk)}"
+        data = _http_get_json(
+            f"https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?{params}",
+            timeout=3.5,
+        )
+        cands = (data or {}).get("candidates") or []
+        if not cands:
+            return None
+        best = cands[0]
+        loc = best.get("location") or {}
+        if "y" not in loc or "x" not in loc:
+            return None
+        attrs = best.get("attributes") or {}
+        city = (attrs.get("City") or "").strip()
+        if not city:
+            t_parts = [p.strip() for p in single_line.split(",") if p.strip() and p.strip().upper() != "IND"]
+            city = _extract_city_from_parts(t_parts, t_parts[0] if t_parts else single_line)
+        nbrhd = (attrs.get("Nbrhd") or "").strip()
+        raw_name = (attrs.get("PlaceName") or single_line.split(",")[0]).strip()
+        if nbrhd and nbrhd.lower() not in raw_name.lower() and nbrhd.lower() != city.lower():
+            label = f"{raw_name}, {nbrhd}"
+        else:
+            label = raw_name
+        return {
+            "label": label,
+            "sublabel": (attrs.get("Place_addr") or best.get("address") or single_line).strip(),
+            "city": city or raw_name,
+            "lat": round(float(loc["y"]), 5),
+            "lng": round(float(loc["x"]), 5),
+        }
 
-    data = _http_get_json(
-        f"https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?{params}",
-        timeout=3.5,
-    )
-    if not data:
-        return None
+    res = query_once(text, magic_key)
+    if res:
+        return res
 
-    cands = data.get("candidates") or []
-    if not cands:
-        return None
-    best = cands[0]
-    loc = best.get("location") or {}
-    if "y" not in loc or "x" not in loc:
-        return None
-
-    attrs = best.get("attributes") or {}
-    city = (attrs.get("City") or text.split(",")[0]).strip()
-    nbrhd = (attrs.get("Nbrhd") or "").strip()
-    raw_name = (attrs.get("PlaceName") or text.split(",")[0]).strip()
-
-    if nbrhd and nbrhd.lower() not in raw_name.lower() and nbrhd.lower() != city.lower():
-        label = f"{raw_name}, {nbrhd}"
-    else:
-        label = raw_name
-
-    return {
-        "label": label,
-        "sublabel": (attrs.get("Place_addr") or best.get("address") or text).strip(),
-        "city": city or raw_name,
-        "lat": round(float(loc["y"]), 5),
-        "lng": round(float(loc["x"]), 5),
-    }
+    # Fallback: if full POI string fails to resolve, resolve using city/area suffix
+    comma_parts = [p.strip() for p in text.split(",") if p.strip()]
+    if len(comma_parts) >= 2:
+        return query_once(", ".join(comma_parts[1:]))
+    return None
 
 
-def _is_short_form(q: str) -> bool:
-    cleaned = re.sub(r"[^a-zA-Z0-9\s]", "", q or "").strip()
-    words = cleaned.split()
-    return len(words) == 1 and 3 <= len(cleaned) <= 7 and not cleaned.isdigit()
+def _needs_ai_place_expansion(q: str) -> bool:
+    words = [w for w in re.sub(r"[^a-zA-Z0-9\s]", " ", q or "").split() if w]
+    if not words:
+        return False
+    first = words[0].lower()
+    if not first.isalpha() or first in NON_ACRONYM_WORDS:
+        return False
+    if len(words) == 1:
+        return 3 <= len(first) <= 7
+    return 2 <= len(words) <= 4 and 2 <= len(first) <= 7
 
 
 def _ai_expand_place_and_search_sync(query: str) -> list:
+    q_clean = re.sub(r"\s+", " ", query or "").strip()
     prompt = (
-        f'A user typed "{query}" in an Indian food delivery location search box. '
-        "If this is an acronym or short form for a real Indian college, school, station, tech park, landmark, or neighborhood, "
-        "return up to 3 exact full place names including their city in India. "
-        "If it is already a full city or area name, return []. "
-        "Respond ONLY as a JSON array of strings."
+        f'A user typed "{q_clean}" in an Indian food delivery location search box. '
+        "If the query contains an acronym or short form (alone or paired with a city/area name) "
+        "for real Indian schools, colleges, institutes, railway stations, tech parks, hospitals, or landmarks, "
+        "expand the acronym STRICTLY letter-by-letter: EVERY letter of the acronym must match the starting letter "
+        "of a main word in the place name in exact order (connector words like 'of', 'and', 'the', 'for', 'in', '&' may be skipped). "
+        "If a city/area word is also included in the query, prioritize real places located in or near that city/area. "
+        "Return up to 5 real full place names formatted as 'Full Name, City, State'. "
+        "If it is not an acronym (already a full locality/city name), return []. "
+        "Respond ONLY as a JSON array of strings, nothing else."
     )
-    expanded = _call_gemini_json_list(
+    expanded, from_cache = _call_gemini_json_list(
         prompt,
-        max_items=3,
-        timeout=3.0,
-        cache_key=f"place:{query.lower()}",
+        max_items=5,
+        timeout=2.6,
+        cache_key=f"place_v2:{q_clean.lower()}",
     )
     if not expanded:
         return []
 
-    print(f"AI place expansion for '{query}': {expanded}")
+    if not from_cache:
+        print(f"AI place expansion for '{q_clean}': {expanded}")
 
     def lookup_one(name: str) -> list:
-        res = _arcgis_suggest_sync(name, max_sug=2, timeout=1.5)
+        res = _arcgis_suggest_sync(name, max_sug=2, timeout=1.6)
         if not res and "," in name:
-            # Retry without commas for cleaner geocoder matching
-            res = _arcgis_suggest_sync(name.replace(",", " "), max_sug=2, timeout=1.5)
-        return res
+            res = _arcgis_suggest_sync(name.replace(",", " "), max_sug=2, timeout=1.6)
+        if res:
+            return res
+        # Keep the AI full place name when ArcGIS index misses it so user can still pick & resolve it
+        parts = [p.strip() for p in name.split(",") if p.strip()]
+        if len(parts) >= 2:
+            main = parts[0]
+            sub = ", ".join(parts[1:])
+            city = _extract_city_from_parts(parts, main)
+            return [{
+                "label": main,
+                "sublabel": sub,
+                "city": city,
+                "place_id": "",
+                "magic_key": "",
+                "full_text": f"{name}, IND",
+                "lat": None,
+                "lng": None,
+            }]
+        return []
 
     merged, seen = [], set()
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         results = list(pool.map(lookup_one, expanded))
 
     for batch in results:
@@ -538,7 +570,7 @@ def _ai_expand_place_and_search_sync(query: str) -> list:
             if key not in seen:
                 seen.add(key)
                 merged.append(item)
-    return merged[:5]
+    return merged[:6]
 
 
 def _build_direct_options(brand: str, dish: str) -> list:
@@ -633,7 +665,7 @@ async def suggest_dish(q: str = "", lat: float = 19.0760, lng: float = 72.8777):
             "restaurant dish names in India that match what they want. "
             'Respond ONLY as a JSON array of strings, e.g. ["Dish 1", "Dish 2"].'
         )
-        names = _call_gemini_json_list(prompt, max_items=5, timeout=2.8, cache_key=f"dish:{query.lower()}")
+        names, _ = _call_gemini_json_list(prompt, max_items=5, timeout=2.6, cache_key=f"dish:{query.lower()}")
         return [{"name": n, "tag": "AI Match ✨"} for n in names]
 
     live_res, ai_res = await asyncio.gather(
@@ -678,7 +710,7 @@ async def suggest_brand(q: str = "", lat: float = 19.0760, lng: float = 72.8777)
             "Expand short forms or fix typos and return up to 4 well-known restaurant or cloud-kitchen brand names in India. "
             'Respond ONLY as a JSON array of strings, e.g. ["Brand 1", "Brand 2"].'
         )
-        names = _call_gemini_json_list(prompt, max_items=4, timeout=2.8, cache_key=f"brand:{query.lower()}")
+        names, _ = _call_gemini_json_list(prompt, max_items=4, timeout=2.6, cache_key=f"brand:{query.lower()}")
         return [{"name": n, "tag": "AI Brand ✨"} for n in names]
 
     live_res, ai_res = await asyncio.gather(
@@ -709,8 +741,8 @@ async def suggest_location(q: str = ""):
         print(f"Location source=swiggy q='{query}' count={len(swiggy_res)}")
         return {"suggestions": swiggy_res}
 
-    # 2. Secondary: Google Places (if configured and under quota)
-    places_key = os.getenv("GOOGLE_PLACES_API_KEY", "").strip()
+    # 2. Secondary: Google Places (supports both GOOGLE_PLACES_API_KEY and GOOGLE_MAPS_API_KEY)
+    places_key = _get_places_api_key()
     if places_key and time.time() >= _GP_COOLDOWN_UNTIL:
         def fetch_google_places():
             global _GP_COOLDOWN_UNTIL
@@ -718,24 +750,26 @@ async def suggest_location(q: str = ""):
                 "https://maps.googleapis.com/maps/api/place/autocomplete/json"
                 f"?input={urllib.parse.quote(query)}&components=country:in&key={places_key}"
             )
-            data = _http_get_json(url, timeout=2.0)
+            data = _http_get_json(url, timeout=2.2)
             if not data:
                 return None
             status = data.get("status")
             if status == "OVER_QUERY_LIMIT":
                 _GP_COOLDOWN_UNTIL = time.time() + 600
-                print("Google Places OVER_QUERY_LIMIT — cooldown 10 min")
+                print(f"Google Places OVER_QUERY_LIMIT: {data.get('error_message', '')} — cooldown 10 min")
                 return None
             if status not in ("OK", "ZERO_RESULTS"):
-                print(f"Google Places status={status}")
+                _GP_COOLDOWN_UNTIL = time.time() + 300
+                print(f"Google Places status={status}: {data.get('error_message', '')}")
                 return None
             out = []
             for p in data.get("predictions", [])[:6]:
                 sf = p.get("structured_formatting") or {}
                 main = sf.get("main_text") or p.get("description", "").split(",")[0]
                 sub = sf.get("secondary_text") or "India"
-                terms = [t.get("value", "") for t in p.get("terms", [])]
-                city = terms[-3] if len(terms) >= 3 else (terms[-2] if len(terms) >= 2 else main)
+                terms = [t.get("value", "").strip() for t in p.get("terms", []) if t.get("value")]
+                terms_clean = [t for t in terms if t.lower() != "india" and not re.fullmatch(r"\d{6}", t)]
+                city = terms_clean[-2] if len(terms_clean) >= 2 else main
                 out.append({
                     "label": main,
                     "sublabel": sub,
@@ -753,8 +787,8 @@ async def suggest_location(q: str = ""):
             print(f"Location source=google_places q='{query}' count={len(gp_res)}")
             return {"suggestions": gp_res}
 
-    # 3. Fallback: Fastest Gemini AI short-form expansion + ArcGIS (in parallel)
-    if _is_short_form(query):
+    # 3. Fallback: Strict-acronym Gemini AI expansion + ArcGIS (single & multi-word queries)
+    if _needs_ai_place_expansion(query):
         ai_res, arc_res = await asyncio.gather(
             asyncio.to_thread(_ai_expand_place_and_search_sync, query),
             asyncio.to_thread(_arcgis_suggest_sync, query),
@@ -780,7 +814,7 @@ async def resolve_place(place_id: str = "", text: str = "", magic_key: str = "")
         if sw_det:
             return sw_det
 
-    places_key = os.getenv("GOOGLE_PLACES_API_KEY", "").strip()
+    places_key = _get_places_api_key()
     if place_id and places_key:
         def fetch_gp_details():
             url = (
