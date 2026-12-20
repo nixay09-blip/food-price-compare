@@ -1224,42 +1224,44 @@ def _build_dynamic_locality_slugs(
     for seg in (area or "").split(","):
         push_many(seg)
 
-    # 2. Actual Swiggy brand outlet areas (e.g. "Vasai West" -> "vasai-west", "vasai")
+    # 2. Actual Swiggy brand outlet areas (split on commas so "Gandhi Market, Minto Road" -> "minto-road" too!)
     for ta in (target_areas or []):
-        push_many(ta)
+        for part in str(ta).split(","):
+            push_many(part)
 
-    # 3. Top Swiggy nearby restaurant areas (e.g. "Bhabola Naka", "Vasai West")
+    # 3. Top Swiggy nearby restaurant areas
     for la in (live_areas or []):
-        push_many(la)
+        for part in str(la).split(","):
+            push_many(part)
 
     # 4. City / location fallback
+    loc_s = _sanitize_city_slug(location) if location else ""
     if location:
         push_many(location)
-        loc_s = _sanitize_city_slug(location)
         if loc_s:
             push_raw(loc_s)
 
     for lc in (live_cities or []):
         push_raw(lc)
 
-    # Prefer Zomato's confirmed city slug first, then Swiggy's city slug
+    # Include location slug FIRST for NCR/metro sub-cities (e.g. "new-delhi", "gurgaon", "noida", "thane")
     city_suffixes = []
-    if city_slug and city_slug not in city_suffixes:
-        city_suffixes.append(city_slug)
-    for lc in (live_cities or []):
-        lcs = _sanitize_city_slug(lc)
-        if lcs and lcs not in city_suffixes:
-            city_suffixes.append(lcs)
+    for cs_cand in [loc_s, city_slug] + [_sanitize_city_slug(lc) for lc in (live_cities or [])]:
+        if cs_cand and cs_cand not in city_suffixes:
+            city_suffixes.append(cs_cand)
 
-    # Build clean list: base slugs first, then city-suffixed variants (e.g. vasai-west, vasai, bhabola-naka, om-nagar, vasai-mumbai)
+    # Interleave base + primary city suffix for top areas (e.g. connaught-place, connaught-place-new-delhi, minto-road, minto-road-new-delhi)
     final_slugs = []
-    for s in raw_slugs:
+    primary_suffix = city_suffixes[0] if city_suffixes else ""
+    for idx_s, s in enumerate(raw_slugs):
         if s not in final_slugs:
             final_slugs.append(s)
+        if idx_s < 5 and primary_suffix and s != primary_suffix and not s.endswith(f"-{primary_suffix}"):
+            suff = f"{s}-{primary_suffix}"
+            if suff not in final_slugs:
+                final_slugs.append(suff)
     for s in raw_slugs[:8]:
-        if s.endswith("-locality"):
-            continue
-        for cs in city_suffixes[:2]:
+        for cs in city_suffixes[1:3]:
             if s != cs and not s.endswith(f"-{cs}"):
                 suff = f"{s}-{cs}"
                 if suff not in final_slugs:
@@ -1830,11 +1832,12 @@ def _run_zomato_session(
         + [_sanitize_city_slug(location, brand)]
     )[:3]
 
+    ta_parts = [p.strip() for ta in (target_areas or [])[:2] for p in str(ta).split(",") if p.strip()]
     top_loc_texts = _dedupe_texts(
         [loc_label]
+        + ta_parts[:2]
         + [s.replace("-", " ") for s in locality_slugs[:2]]
-        + [ta for ta in (target_areas or [])[:1]]
-    )[:2] or [location]
+    )[:3] or [location]
 
     def fetch_discovery_raw(task_tuple):
         kind, url_or_path, is_local = task_tuple
@@ -2005,20 +2008,21 @@ def _run_zomato_session(
 
         # Smart fallback guesses using confirmed city_slug & base locality slugs first (e.g. /mumbai/dominos-pizza-vasai/order)
         for c_sl in city_slug_options[:1]:
-            for loc_s in locality_slugs[:8]:
-                for bv in b_variants:
+            for bv_idx, bv in enumerate(b_variants):
+                for loc_s in locality_slugs[:10]:
                     u = f"https://www.zomato.com/{c_sl}/{bv}-{loc_s}/order"
                     if u not in seen_c:
                         seen_c.add(u)
                         candidate_objs.append({
                             "url": u, "name": "", "locality": loc_s.replace("-", " "),
                             "lat": None, "lng": None, "dist_km": 99.0, "is_guessed": True,
+                            "is_alt_brand": bv_idx > 0,
                         })
 
-        candidate_objs.sort(key=outlet_proximity_score)
+        candidate_objs.sort(key=lambda o: (1 if o.get("is_alt_brand") else 0,) + outlet_proximity_score(o))
         real_objs = [c for c in candidate_objs if not c.get("is_guessed")]
         guessed_objs = [c for c in candidate_objs if c.get("is_guessed")]
-        ordered_urls = [c["url"] for c in (real_objs[:10] + guessed_objs[:8])]
+        ordered_urls = [c["url"] for c in (real_objs[:10] + guessed_objs[:10])]
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             fetched_list = list(pool.map(fetch_outlet_menu, ordered_urls))
@@ -2177,7 +2181,8 @@ def _run_zomato_session(
     diag = (
         f"len={warm_len} csrf={bool(html_csrf)} loc_ok={loc_ok} "
         f"city={city_slug}/cid={city_id}/ent={entity_type}:{entity_id} loc_lbl={loc_label!r} "
-        f"slugs={locality_slugs[:5]} b_out={len(brand_outlets)} b_kept={len(real_objs) if brand else 0} g_real={real_gen_count} "
+        f"slugs={locality_slugs[:6]} b_out={len(brand_outlets)} b_kept={len(real_objs) if brand else 0} "
+        f"b_urls={[_extract_zomato_rest_slug(c['url']) for c in (real_objs[:3] if brand else [])]} g_real={real_gen_count} "
         f"menus={stats['menus_ok']}/{stats['menus_tried']} "
         f"drops(dist={stats['d_dist']},brand={stats['d_brand']},dish={stats['d_dish']}) "
         f"disc={disc_log} disc_s={disc_sample!r} errs={api_log[:4]}"
