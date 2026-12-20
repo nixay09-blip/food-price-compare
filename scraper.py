@@ -574,7 +574,12 @@ def _area_search_queries(target_areas: list, live_areas: list, area: str, locati
         if c not in queries and low not in [x.lower() for x in queries]:
             queries.append(c)
 
-    # First priority: real Swiggy target brand areaNames + their base names (e.g. "Vasai West", "Vasai")
+    # First priority: user-provided delivery area (e.g. "Connaught Place" stays subzone:505!)
+    # (Institutions like "Vidyavardhini College" are skipped, and city-only hits like "Om Nagar" won't break the loop!)
+    for seg in (area or "").split(","):
+        push_q(seg)
+
+    # Second priority: real Swiggy target brand areaNames + their base names (saves Om Nagar -> Vasai!)
     for ta in (target_areas or []):
         push_q(ta)
         words = [w for w in re.sub(r"[^a-zA-Z0-9\s]", " ", ta).split() if w]
@@ -582,17 +587,13 @@ def _area_search_queries(target_areas: list, live_areas: list, area: str, locati
         if base and base.lower() != ta.lower():
             push_q(base)
 
-    # Second priority: top Swiggy nearby restaurant areaNames
+    # Third priority: top Swiggy nearby restaurant areaNames & city fallback
     for la in (live_areas or [])[:4]:
         push_q(la)
         words = [w for w in re.sub(r"[^a-zA-Z0-9\s]", " ", la).split() if w]
         base = " ".join(w for w in words if w.lower() not in DIRECTION_WORDS and w.lower() != "road")
         if base and base.lower() != la.lower():
             push_q(base)
-
-    # Third priority: user-provided area segments & location
-    for seg in (area or "").split(","):
-        push_q(seg)
     if location:
         push_q(location)
 
@@ -1219,17 +1220,17 @@ def _build_dynamic_locality_slugs(
         if s and len(s) >= 3 and s not in HARD_SKIP_AREA_TOKENS and s not in raw_slugs:
             raw_slugs.append(s)
 
-    # 1. Highest priority: actual Swiggy brand outlet areas (e.g. "Vasai West" -> "vasai-west", "vasai")
+    # 1. User-provided area segments (keeps "connaught-place" at the top)
+    for seg in (area or "").split(","):
+        push_many(seg)
+
+    # 2. Actual Swiggy brand outlet areas (e.g. "Vasai West" -> "vasai-west", "vasai")
     for ta in (target_areas or []):
         push_many(ta)
 
-    # 2. Top Swiggy nearby restaurant areas (e.g. "Bhabola Naka", "Vasai West")
+    # 3. Top Swiggy nearby restaurant areas (e.g. "Bhabola Naka", "Vasai West")
     for la in (live_areas or []):
         push_many(la)
-
-    # 3. User-provided area segments
-    for seg in (area or "").split(","):
-        push_many(seg)
 
     # 4. City / location fallback
     if location:
@@ -1663,10 +1664,7 @@ def _run_zomato_session(
         try:
             cr = warm_session.get(
                 "https://www.zomato.com/webroutes/auth/csrf",
-                headers={
-                    "Accept": "application/json, text/plain, */*",
-                    "Referer": f"https://www.zomato.com/{city_slug or 'india'}/delivery",
-                },
+                headers={"Accept": "application/json, text/plain, */*", "Referer": f"https://www.zomato.com/{city_slug or 'india'}/delivery"},
                 timeout=2.5,
             )
             if cr.status_code == 200 and cr.text.strip().startswith("{"):
@@ -1833,8 +1831,9 @@ def _run_zomato_session(
     )[:3]
 
     top_loc_texts = _dedupe_texts(
-        [ta for ta in (target_areas or [])[:2]]
+        [loc_label]
         + [s.replace("-", " ") for s in locality_slugs[:2]]
+        + [ta for ta in (target_areas or [])[:1]]
     )[:2] or [location]
 
     def fetch_discovery_raw(task_tuple):
@@ -1998,14 +1997,14 @@ def _run_zomato_session(
             url_brand_ok = any(slug_part.startswith(bv + "-") or slug_part == bv for bv in b_variants)
             name_brand_ok = bool(o.get("name") and _is_exact_brand_match(o["name"], brand))
             if (url_brand_ok or name_brand_ok) and o["url"] not in seen_c:
-                # Reject obvious clone slug like "mario-pizza-hut-vasai"
-                if o.get("name") and not _is_exact_brand_match(o["name"], brand):
+                # Only reject name mismatch when URL slug itself didn't start with brand (still blocks clones like "mario-pizza-hut")
+                if not url_brand_ok and o.get("name") and not _is_exact_brand_match(o["name"], brand):
                     continue
                 seen_c.add(o["url"])
                 candidate_objs.append(o)
 
-        # Smart fallback guesses using base locality slugs first (e.g. /mumbai/dominos-pizza-vasai/order)
-        for c_sl in city_slug_options[:2]:
+        # Smart fallback guesses using confirmed city_slug & base locality slugs first (e.g. /mumbai/dominos-pizza-vasai/order)
+        for c_sl in city_slug_options[:1]:
             for loc_s in locality_slugs[:8]:
                 for bv in b_variants:
                     u = f"https://www.zomato.com/{c_sl}/{bv}-{loc_s}/order"
@@ -2178,7 +2177,7 @@ def _run_zomato_session(
     diag = (
         f"len={warm_len} csrf={bool(html_csrf)} loc_ok={loc_ok} "
         f"city={city_slug}/cid={city_id}/ent={entity_type}:{entity_id} loc_lbl={loc_label!r} "
-        f"slugs={locality_slugs[:5]} b_out={len(brand_outlets)} g_real={real_gen_count} "
+        f"slugs={locality_slugs[:5]} b_out={len(brand_outlets)} b_kept={len(real_objs) if brand else 0} g_real={real_gen_count} "
         f"menus={stats['menus_ok']}/{stats['menus_tried']} "
         f"drops(dist={stats['d_dist']},brand={stats['d_brand']},dish={stats['d_dish']}) "
         f"disc={disc_log} disc_s={disc_sample!r} errs={api_log[:4]}"
