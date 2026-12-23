@@ -416,12 +416,35 @@ def filter_matching_dishes(dishes: list, user_query: str, name_key: str = "name"
     return tier_partial_single
 
 
+def _norm_dish_text(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", clean_name(text).lower())).strip()
+
+
+def _swiggy_twin_rank(z_dish: str, target_dishes: list) -> tuple:
+    if not target_dishes:
+        return (2, 0.0, 99)
+    zn = _norm_dish_text(z_dish)
+    best_sim, best_idx = 0.0, 99
+    for idx, td in enumerate(target_dishes):
+        tn = _norm_dish_text(td)
+        if not tn:
+            continue
+        if zn == tn:
+            return (0, -1.0, idx)
+        sim = SequenceMatcher(None, zn, tn).ratio()
+        if sim > best_sim:
+            best_sim, best_idx = sim, idx
+    if best_sim >= 0.78:
+        return (1, -round(best_sim, 2), best_idx)
+    return (2, -round(best_sim, 2), 99)
+
+
 def dish_rank_key(dish_name: str, user_query: str, price: float, dist_km: float = 0.0, is_open: bool = True) -> tuple:
     cov, matched, total = compute_query_coverage(dish_name, user_query)
     missing = max(0, total - matched)
     is_combo = 1 if _is_multipack_or_combo(dish_name, user_query) else 0
 
-    d_clean = re.sub(r"[^a-z0-9\s]", " ", clean_highlight_phrase(dish_name).lower()).strip()
+    d_clean = _norm_dish_text(dish_name)
     q_clean = re.sub(r"[^a-z0-9\s]", " ", clean_name(user_query).lower()).strip()
     sim = SequenceMatcher(None, d_clean, q_clean).ratio()
     extra_words = abs(len(_meaningful_tokens(d_clean)) - len(_meaningful_tokens(q_clean)))
@@ -1229,7 +1252,7 @@ def _build_dynamic_locality_slugs(
         for part in str(ta).split(","):
             push_many(part)
 
-    # 3. Top Swiggy nearby restaurant areas
+    # 3. Top Swiggy nearby restaurant areas (e.g. "Bhabola Naka", "Vasai West")
     for la in (live_areas or []):
         for part in str(la).split(","):
             push_many(part)
@@ -1261,6 +1284,8 @@ def _build_dynamic_locality_slugs(
             if suff not in final_slugs:
                 final_slugs.append(suff)
     for s in raw_slugs[:8]:
+        if s.endswith("-locality"):
+            continue
         for cs in city_suffixes[1:3]:
             if s != cs and not s.endswith(f"-{cs}"):
                 suff = f"{s}-{cs}"
@@ -1597,6 +1622,7 @@ def _run_zomato_session(
     live_cities: list,
     peer_entries: list,
     proxy_url: str = "",
+    target_dishes: list = None,
 ) -> tuple:
     items = []
     city_slug = _resolve_initial_zomato_city_slug(location, live_cities)
@@ -2006,7 +2032,7 @@ def _run_zomato_session(
                 seen_c.add(o["url"])
                 candidate_objs.append(o)
 
-        # Smart fallback guesses using confirmed city_slug & base locality slugs first (e.g. /mumbai/dominos-pizza-vasai/order)
+        # Smart fallback guesses: try full brand slugs across top localities BEFORE stripped brand slugs
         for c_sl in city_slug_options[:1]:
             for bv_idx, bv in enumerate(b_variants):
                 for loc_s in locality_slugs[:10]:
@@ -2052,7 +2078,7 @@ def _run_zomato_session(
                 stats["d_dish"] += 1
                 continue
 
-            matches.sort(key=lambda x: dish_rank_key(x["name"], dish, x["price"]))
+            matches.sort(key=lambda x: (_swiggy_twin_rank(x["name"], target_dishes), dish_rank_key(x["name"], dish, x["price"])))
             loc_rank = url_locality_rank({"url": store_url, "locality": meta.get("locality") or ""})
             disp_loc = meta.get("locality") or loc_label
             if not disp_loc:
@@ -2072,7 +2098,7 @@ def _run_zomato_session(
                 "dist_km": dist_km,
                 "is_open": is_open,
                 "store_url": store_url,
-                "matches": matches[:5],
+                "matches": matches[:10],
             })
 
         if valid_outlets:
@@ -2095,6 +2121,14 @@ def _run_zomato_session(
                     "is_open": chosen["is_open"],
                     "url": build_zomato_order_url(chosen["store_url"], exact_name),
                 })
+
+    # Map Swiggy competitor brands -> their chosen dish so Zomato matches the exact same dish when possible
+    peer_dish_map = {}
+    for pe in (peer_entries or []):
+        pk = canonical_brand_key(pe.get("name") or "")
+        pd = clean_name(pe.get("dish") or "")
+        if pk and pd:
+            peer_dish_map.setdefault(pk, []).append(pd)
 
     # Step 4: Other Local Zomato Restaurants (within MAX_DELIVERY_KM)
     if general_outlets:
@@ -2153,7 +2187,8 @@ def _run_zomato_session(
                     continue
                 matches = filter_matching_dishes(dishes_found, dish, name_key="name")
                 if matches:
-                    matches.sort(key=lambda x: dish_rank_key(x["name"], dish, x["price"]))
+                    peer_d = peer_dish_map.get(canonical_brand_key(meta.get("name") or rest_title), [])
+                    matches.sort(key=lambda x: (_swiggy_twin_rank(x["name"], peer_d), dish_rank_key(x["name"], dish, x["price"])))
                     best = matches[0]
                     final_title = meta.get("name") or rest_title
                     if brand and _is_exact_brand_match(final_title, brand):
@@ -2203,9 +2238,11 @@ def _fetch_zomato_sync(
     live_areas: list = None,
     live_cities: list = None,
     peer_entries: list = None,
+    target_dishes: list = None,
 ):
     items, warm_status, warm_diag, is_blocked = _run_zomato_session(
-        dish, location, brand, area, lat, lng, target_areas, live_areas, live_cities, peer_entries, proxy_url=""
+        dish, location, brand, area, lat, lng, target_areas, live_areas, live_cities, peer_entries,
+        proxy_url="", target_dishes=target_dishes
     )
     print(f"Zomato direct attempt: status={warm_status}, items={len(items)}, blocked={is_blocked}, {warm_diag}")
 
@@ -2213,7 +2250,8 @@ def _fetch_zomato_sync(
         proxy_url = _get_working_zomato_proxy()
         if proxy_url:
             items, p_status, p_diag, _ = _run_zomato_session(
-                dish, location, brand, area, lat, lng, target_areas, live_areas, live_cities, peer_entries, proxy_url=proxy_url
+                dish, location, brand, area, lat, lng, target_areas, live_areas, live_cities, peer_entries,
+                proxy_url=proxy_url, target_dishes=target_dishes
             )
             print(f"Zomato proxy attempt ({proxy_url}): status={p_status}, items={len(items)}, {p_diag}")
         else:
@@ -2243,6 +2281,7 @@ async def fetch_all_prices(dish: str, location: str, brand: str = "", lat=None, 
     )
 
     target_areas = []
+    target_dishes = []
     peer_entries = []
     seen_pb = set()
 
@@ -2250,9 +2289,12 @@ async def fetch_all_prices(dish: str, location: str, brand: str = "", lat=None, 
         base_r = strip_locality_tag(it.get("restaurant", ""))
         loc_r = clean_name(it.get("locality") or "")
         slug_loc_r = clean_name(it.get("slug_locality") or "")
+        d_name = clean_name(it.get("dish_name") or "")
         if not base_r:
             continue
         if brand_c and _is_exact_brand_match(base_r, brand_c):
+            if d_name and d_name.lower() not in [x.lower() for x in target_dishes]:
+                target_dishes.append(d_name)
             for cand_loc in (loc_r, slug_loc_r):
                 if cand_loc and cand_loc.lower() not in [x.lower() for x in target_areas]:
                     target_areas.append(cand_loc)
@@ -2260,7 +2302,7 @@ async def fetch_all_prices(dish: str, location: str, brand: str = "", lat=None, 
         ck = canonical_brand_key(base_r)
         if ck and ck not in seen_pb:
             seen_pb.add(ck)
-            peer_entries.append({"name": base_r, "locality": loc_r, "slug_locality": slug_loc_r})
+            peer_entries.append({"name": base_r, "locality": loc_r, "slug_locality": slug_loc_r, "dish": d_name})
         if len(peer_entries) >= 6:
             break
 
@@ -2276,6 +2318,7 @@ async def fetch_all_prices(dish: str, location: str, brand: str = "", lat=None, 
         live_areas,
         live_cities,
         peer_entries,
+        target_dishes,
     )
 
     combined = (swiggy_res or []) + (zomato_res or [])
