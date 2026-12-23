@@ -65,6 +65,12 @@ NON_ACRONYM_WORDS = {
     "hotel", "tower", "plaza", "nagar", "vihar", "wadi", "pada", "chowk",
 }
 
+SWIGGY_DEFAULT_DELIVERY = 39.0
+ZOMATO_DEFAULT_DELIVERY = 35.0
+SWIGGY_DEFAULT_PLATFORM = 12.0
+ZOMATO_DEFAULT_PLATFORM = 14.99
+DEFAULT_PACKAGING = 10.0
+
 COMPARE_CACHE = {}
 CACHE_TTL_SECONDS = 600
 _AI_CACHE = {}
@@ -249,7 +255,6 @@ def _google_places_new_suggest_sync(query: str, api_key: str) -> Optional[list]:
             "lng": None,
         })
 
-    # Fallback to Text Search when autocomplete returns empty or misses the city/area word
     q_words = [w for w in re.sub(r"[^a-z0-9\s]", " ", query.lower()).split() if len(w) >= 3]
     need_text_search = (not out) or (
         len(q_words) >= 2 and not any(q_words[-1] in (x["full_text"] or "").lower() for x in out)
@@ -789,16 +794,39 @@ def _dishes_are_comparable(name_a: str, name_b: str) -> bool:
     return ratio >= 0.58 or overlap >= 0.6
 
 
+def _calc_gst(subtotal: float, packaging_fee: float, platform_fee: float, discount: float = 0.0) -> float:
+    return round(max(0.0, subtotal - discount + packaging_fee) * 0.05 + platform_fee * 0.18, 2)
+
+
+def _normalize_item_fields(item: dict) -> dict:
+    out = dict(item)
+    app_name = out.get("app", "Swiggy")
+    sub = round(float(out.get("base_price") or 0), 2)
+    def_del = SWIGGY_DEFAULT_DELIVERY if app_name == "Swiggy" else ZOMATO_DEFAULT_DELIVERY
+    def_plat = SWIGGY_DEFAULT_PLATFORM if app_name == "Swiggy" else ZOMATO_DEFAULT_PLATFORM
+
+    del_fee = round(float(out["delivery_fee"]), 2) if out.get("delivery_fee") is not None else def_del
+    del_src = out.get("delivery_fee_source") or "est"
+    pack_fee = round(float(out["packaging_fee"]), 2) if out.get("packaging_fee") is not None else DEFAULT_PACKAGING
+    plat_fee = round(float(out["platform_fee"]), 2) if out.get("platform_fee") is not None else def_plat
+    disc = round(float(out.get("discount") or 0), 2)
+    gst = _calc_gst(sub, pack_fee, plat_fee, disc)
+    final_price = round(max(0.0, sub + del_fee + pack_fee + plat_fee + gst - disc), 2)
+
+    out["base_price"] = sub
+    out["delivery_fee"] = del_fee
+    out["delivery_fee_source"] = del_src
+    out["packaging_fee"] = pack_fee
+    out["platform_fee"] = plat_fee
+    out["discount"] = disc
+    out["gst"] = gst
+    out["final_price"] = final_price
+    out["offers"] = out.get("offers") if isinstance(out.get("offers"), list) else []
+    return out
+
+
 def _est_bill(item: dict) -> float:
-    sub = float(item.get("base_price", 0))
-    return (
-        sub
-        + float(item.get("delivery_fee", 35))
-        + float(item.get("packaging_fee", 20))
-        + float(item.get("platform_fee", 10))
-        + round(sub * 0.05, 2)
-        - float(item.get("discount", 0))
-    )
+    return _normalize_item_fields(item)["final_price"]
 
 
 @app.get("/")
@@ -835,6 +863,8 @@ async def suggest_dish(q: str = "", lat: float = 19.0760, lng: float = 72.8777):
         return out[:5]
 
     def fetch_ai_dishes():
+        if len(query) < 3:
+            return []
         prompt = (
             f'A user typed "{query}" in an Indian food delivery search box. '
             "Fix any spelling mistakes or understand their craving, and return 5 exact popular "
@@ -881,6 +911,8 @@ async def suggest_brand(q: str = "", lat: float = 19.0760, lng: float = 72.8777)
         return out[:5]
 
     def fetch_ai_brands():
+        if len(query) < 3:
+            return []
         prompt = (
             f'A user typed "{query}" in a restaurant/food brand search box in India. '
             "Expand short forms or fix typos and return up to 4 well-known restaurant or cloud-kitchen brand names in India. "
@@ -910,7 +942,6 @@ async def suggest_location(q: str = ""):
     if len(query) < 2:
         return {"suggestions": []}
 
-    # 1. Primary: Google Places API (New) — autocomplete + smart Text Search fallback
     places_key = _get_places_api_key()
     if places_key and time.time() >= _GP_COOLDOWN_UNTIL:
         gp_res = await asyncio.to_thread(_google_places_new_suggest_sync, query, places_key)
@@ -919,13 +950,11 @@ async def suggest_location(q: str = ""):
             if gp_res:
                 return {"suggestions": gp_res}
 
-    # 2. Secondary: Swiggy Live Place Autocomplete (skips fast during 30m cooldown if 404)
     swiggy_res = await asyncio.to_thread(_swiggy_place_suggest_sync, query)
     if swiggy_res:
         print(f"Location source=swiggy q='{query}' count={len(swiggy_res)}")
         return {"suggestions": swiggy_res}
 
-    # 3. Fallback: Strict-acronym Gemini AI expansion + ArcGIS
     if _needs_ai_place_expansion(query):
         ai_res, arc_res = await asyncio.gather(
             asyncio.to_thread(_ai_expand_place_and_search_sync, query),
@@ -1070,12 +1099,14 @@ async def compare_prices(req: CompareRequest):
             "direct_options": _build_direct_options(brand, dish),
         }
 
+    norm_items = [_normalize_item_fields(it) for it in raw_items if isinstance(it, dict) and (it.get("base_price") or 0) > 0]
+
     target_brand_options = []
     other_options = []
 
     if brand:
-        brand_swiggy = [i for i in raw_items if i["app"] == "Swiggy" and brands_are_same(i["restaurant"], brand)]
-        brand_zomato = [i for i in raw_items if i["app"] == "Zomato" and brands_are_same(i["restaurant"], brand)]
+        brand_swiggy = [i for i in norm_items if i["app"] == "Swiggy" and brands_are_same(i["restaurant"], brand)]
+        brand_zomato = [i for i in norm_items if i["app"] == "Zomato" and brands_are_same(i["restaurant"], brand)]
 
         best_s = brand_swiggy[0] if brand_swiggy else None
         best_z = brand_zomato[0] if brand_zomato else None
@@ -1098,13 +1129,13 @@ async def compare_prices(req: CompareRequest):
         elif best_z:
             target_brand_options = [dict(best_z, same_dish_pair=True)]
 
-        for it in raw_items:
+        for it in norm_items:
             if not brands_are_same(it["restaurant"], brand):
                 other_options.append(it)
     else:
-        other_options = list(raw_items)
+        other_options = list(norm_items)
 
-    other_options.sort(key=lambda x: (0 if x.get("is_open", True) else 1, _est_bill(x)))
+    other_options.sort(key=lambda x: (0 if x.get("is_open", True) else 1, x["final_price"]))
 
     same_brand_groups = []
     if not brand:
@@ -1120,7 +1151,7 @@ async def compare_prices(req: CompareRequest):
         for g in grouped.values():
             if len(g["by_app"]) >= 2:
                 opts = list(g["by_app"].values())
-                opts.sort(key=lambda x: (0 if x.get("is_open", True) else 1, _est_bill(x)))
+                opts.sort(key=lambda x: (0 if x.get("is_open", True) else 1, x["final_price"]))
                 same_brand_groups.append({
                     "brand_name": g["brand_name"],
                     "options": opts,
