@@ -102,6 +102,289 @@ SKIP_MENU_KEYS = {
     "recommendedfilters", "facets", "filters",
 }
 
+BANK_OFFER_RE = re.compile(
+    r"\b(?:hdfc|icici|axis|sbi|kotak|rupay|cred|paytm|phonepe|simpl|lazypay|"
+    r"amex|american\s+express|citi|hsbc|rbl|indusind|au\s+bank|onecard|"
+    r"mobikwik|freecharge|amazon\s+pay|airtel|bhim|upi|visa|mastercard|"
+    r"credit\s+card|debit\s+card|netbanking|wallet|cashback\s+with|federal\s+bank|"
+    r"yes\s+bank|idfc|bob|bank\s+of\s+baroda|canara|slice|jupiter|fi\s+money)\b",
+    flags=re.I,
+)
+
+SWIGGY_PLATFORM_FEE = 12.0
+ZOMATO_PLATFORM_FEE = 14.99
+DEFAULT_PACKAGING_FEE = 10.0
+
+
+def _estimate_delivery_fee(dist_km: float, app: str = "Swiggy") -> float:
+    d = dist_km if (isinstance(dist_km, (int, float)) and 0 < dist_km < 50) else 2.5
+    if app == "Swiggy":
+        if d <= 2.0:
+            return 39.0
+        if d <= 4.0:
+            return 49.0
+        if d <= 6.0:
+            return 59.0
+        return 69.0
+    if d <= 2.0:
+        return 35.0
+    if d <= 4.0:
+        return 45.0
+    if d <= 6.0:
+        return 55.0
+    return 65.0
+
+
+def _clean_coupon_code(raw_code: str) -> str:
+    s = re.sub(r"^(?:use\s+code|use|code|coupon)\s*[:\-]?\s*", "", str(raw_code or "").strip(), flags=re.I)
+    m = re.match(r"^([A-Z0-9]{3,18})\b", s.upper())
+    if not m:
+        return ""
+    code = m.group(1)
+    if code in {"FLAT", "DEAL", "OFF", "SAVE", "UPTO", "ABOVE", "FREE", "ITEMS", "EXTRA", "GET", "USE", "CODE", "NEW"}:
+        return ""
+    return code
+
+
+def _parse_offer_entry(header: str = "", subheader: str = "", code: str = "", desc: str = "", source: str = "live"):
+    combined = " ".join(clean_name(p) for p in [header, subheader, code, desc] if p).strip()
+    if not combined or BANK_OFFER_RE.search(combined):
+        return None
+    if re.search(r"\bitems?\s+at\s*₹?\s*\d+\b", combined, flags=re.I) and not re.search(r"\boff\b|%", combined, flags=re.I):
+        return None
+
+    clean_code = _clean_coupon_code(code)
+    if not clean_code:
+        mc = re.search(r"\b(?:use\s+code|use|code)\s*[:\-]?\s*([A-Z0-9]{4,18})\b", combined, flags=re.I)
+        if mc:
+            clean_code = _clean_coupon_code(mc.group(1))
+
+    min_order = 0.0
+    m_min = re.search(r"\b(?:above|over|min(?:imum)?\s*(?:order|cart|spend)?|orders?\s+(?:of|above|over))\s*(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)", combined, flags=re.I)
+    if m_min:
+        min_order = float(m_min.group(1))
+
+    max_disc = 0.0
+    m_max = re.search(r"\b(?:up\s*to|upto|max(?:imum)?)\s*(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)", combined, flags=re.I)
+    if m_max:
+        max_disc = float(m_max.group(1))
+
+    m_pct = re.search(r"(\d+(?:\.\d+)?)\s*%\s*off\b", combined, flags=re.I)
+    if m_pct:
+        pct = float(m_pct.group(1))
+        if not (1 <= pct <= 90):
+            return None
+        cap = max_disc if max_disc > 0 else 100.0
+        lbl = f"{int(pct) if pct.is_integer() else pct}% OFF"
+        if max_disc > 0:
+            lbl += f" up to ₹{int(max_disc) if max_disc.is_integer() else max_disc}"
+        if min_order > 0:
+            lbl += f" above ₹{int(min_order) if min_order.is_integer() else min_order}"
+        return {
+            "code": clean_code,
+            "label": lbl,
+            "type": "percent",
+            "value": pct,
+            "max_discount": cap,
+            "min_order": min_order,
+            "source": source,
+        }
+
+    m_flat = re.search(r"(?:flat\s+)?(?:₹|rs\.?)\s*(\d+(?:\.\d+)?)\s*off\b|\bsave\s+(?:₹|rs\.?)\s*(\d+(?:\.\d+)?)", combined, flags=re.I)
+    if m_flat:
+        amt = float(m_flat.group(1) or m_flat.group(2))
+        if not (10 <= amt <= 1000):
+            return None
+        lbl = f"₹{int(amt) if amt.is_integer() else amt} OFF"
+        if min_order > 0:
+            lbl += f" above ₹{int(min_order) if min_order.is_integer() else min_order}"
+        return {
+            "code": clean_code,
+            "label": lbl,
+            "type": "flat",
+            "value": amt,
+            "max_discount": amt,
+            "min_order": min_order,
+            "source": source,
+        }
+    return None
+
+
+def _dedupe_offers(offers: list) -> list:
+    out, seen = [], set()
+    for o in offers or []:
+        if not isinstance(o, dict):
+            continue
+        k = (o.get("code", ""), o.get("type", ""), o.get("value", 0), o.get("max_discount", 0), o.get("min_order", 0))
+        if k not in seen:
+            seen.add(k)
+            out.append(o)
+    out.sort(key=lambda x: (0 if x.get("code") else 1, -float(x.get("max_discount") or 0), float(x.get("min_order") or 0)))
+    return out[:4]
+
+
+def _extract_swiggy_fees(rest_info: dict, dist_km: float) -> tuple:
+    """Returns (delivery_fee, delivery_fee_source, packaging_fee)."""
+    del_fee = None
+    del_source = "est"
+    if isinstance(rest_info, dict):
+        fd = rest_info.get("feeDetails") if isinstance(rest_info.get("feeDetails"), dict) else {}
+        raw_total = fd.get("totalFee")
+        if raw_total is None and isinstance(fd.get("fees"), list):
+            parts = []
+            for f_obj in fd["fees"]:
+                if isinstance(f_obj, dict) and f_obj.get("fee") is not None:
+                    v = _safe_float(f_obj.get("fee"))
+                    if v is not None and v >= 0:
+                        parts.append(v)
+            if parts:
+                raw_total = sum(parts)
+        raw_num = _safe_float(raw_total)
+        if raw_num is not None and raw_num >= 0:
+            if raw_num == 0:
+                del_fee = 0.0
+                del_source = "live"
+            elif raw_num >= 300:
+                cand = round(raw_num / 100.0, 2)
+                if 0 <= cand <= 200:
+                    del_fee = cand
+                    del_source = "live"
+            elif raw_num <= 200:
+                del_fee = round(raw_num, 2)
+                del_source = "live"
+
+        if del_fee is None and isinstance(fd.get("message"), str):
+            msg_clean = re.sub(r"<[^>]+>", " ", html.unescape(fd["message"]))
+            if "free delivery" in msg_clean.lower():
+                del_fee = 0.0
+                del_source = "live"
+            else:
+                m_f = re.search(r"(?:₹|rs\.?)\s*(\d+(?:\.\d+)?)", msg_clean, flags=re.I)
+                if m_f:
+                    val = float(m_f.group(1))
+                    if 0 <= val <= 200:
+                        del_fee = val
+                        del_source = "live"
+
+    if del_fee is None:
+        del_fee = _estimate_delivery_fee(dist_km, "Swiggy")
+        del_source = "est"
+
+    pack_fee = DEFAULT_PACKAGING_FEE
+    if isinstance(rest_info, dict):
+        raw_pack = _safe_float(rest_info.get("packagingCharges") or rest_info.get("packingCharges"))
+        if raw_pack is not None and 0 <= raw_pack <= 10000:
+            pack_fee = round(raw_pack / 100.0, 2) if raw_pack >= 300 else round(raw_pack, 2)
+
+    return del_fee, del_source, pack_fee
+
+
+def _extract_swiggy_offers(rest_info: dict, menu_data: dict = None) -> list:
+    found = []
+    if isinstance(rest_info, dict):
+        v3 = rest_info.get("aggregatedDiscountInfoV3")
+        if isinstance(v3, dict):
+            parsed = _parse_offer_entry(
+                v3.get("header") or "",
+                v3.get("subHeader") or "",
+                v3.get("couponCode") or "",
+                v3.get("discountTag") or "",
+                source="live",
+            )
+            if parsed:
+                found.append(parsed)
+
+        for key_v in ("aggregatedDiscountInfoV2", "aggregatedDiscountInfo"):
+            v2 = rest_info.get(key_v)
+            if isinstance(v2, dict):
+                for dl in (v2.get("descriptionList") or []) + (v2.get("shortDescriptionList") or []):
+                    if isinstance(dl, dict) and dl.get("meta"):
+                        parsed = _parse_offer_entry(dl.get("meta") or "", "", "", "", source="live")
+                        if parsed:
+                            found.append(parsed)
+
+    if isinstance(menu_data, dict):
+        def walk_sw_offers(node):
+            if isinstance(node, dict):
+                if "couponCode" in node or (node.get("offerIds") and node.get("header")):
+                    parsed = _parse_offer_entry(
+                        node.get("header") or "",
+                        node.get("description") or "",
+                        node.get("couponCode") or "",
+                        node.get("offerTag") or "",
+                        source="live",
+                    )
+                    if parsed:
+                        found.append(parsed)
+                for v in node.values():
+                    if isinstance(v, (dict, list)):
+                        walk_sw_offers(v)
+            elif isinstance(node, list):
+                for it in node:
+                    walk_sw_offers(it)
+        walk_sw_offers(menu_data)
+
+    return _dedupe_offers(found)
+
+
+def _extract_zomato_offers_and_fees(data: dict, dist_km: float) -> tuple:
+    """Returns (offers_list, delivery_fee, delivery_fee_source, packaging_fee)."""
+    found = []
+    del_fee = None
+    del_source = "est"
+
+    if isinstance(data, dict):
+        page_data = data.get("page_data") if isinstance(data.get("page_data"), dict) else data
+
+        def walk_z_offers(node, depth=0):
+            if depth > 8:
+                return
+            if isinstance(node, dict):
+                title = node.get("title") or node.get("header") or node.get("offerText") or ""
+                subtitle = node.get("subtitle") or node.get("subTitle") or node.get("description") or node.get("subtext") or ""
+                code = node.get("voucher_code") or node.get("promoCode") or node.get("couponCode") or node.get("code") or ""
+                if isinstance(title, str) and (
+                    code or "off" in title.lower() or "%" in title
+                    or (isinstance(subtitle, str) and ("use code" in subtitle.lower() or "above" in subtitle.lower()))
+                ):
+                    if not node.get("price") and not node.get("default_price") and len(title) <= 120:
+                        parsed = _parse_offer_entry(title, subtitle if isinstance(subtitle, str) else "", code if isinstance(code, str) else "", "", source="live")
+                        if parsed:
+                            found.append(parsed)
+                nonlocal del_fee, del_source
+                if del_fee is None:
+                    raw_df = node.get("delivery_fee") or node.get("deliveryFee")
+                    if isinstance(raw_df, (int, float)) and 0 <= raw_df <= 200:
+                        del_fee = round(float(raw_df), 2)
+                        del_source = "live"
+                    elif isinstance(raw_df, str):
+                        if "free" in raw_df.lower():
+                            del_fee = 0.0
+                            del_source = "live"
+                        else:
+                            mf = re.search(r"(\d+(?:\.\d+)?)", raw_df)
+                            if mf and 0 <= float(mf.group(1)) <= 200:
+                                del_fee = float(mf.group(1))
+                                del_source = "live"
+
+                for k, v in node.items():
+                    if k.lower() in ("menus", "categories", "items", "reviews", "photos"):
+                        continue
+                    if isinstance(v, (dict, list)):
+                        walk_z_offers(v, depth + 1)
+            elif isinstance(node, list):
+                for it in node[:40]:
+                    walk_z_offers(it, depth + 1)
+
+        walk_z_offers(page_data)
+
+    if del_fee is None:
+        del_fee = _estimate_delivery_fee(dist_km, "Zomato")
+        del_source = "est"
+
+    return _dedupe_offers(found), del_fee, del_source, DEFAULT_PACKAGING_FEE
+
+
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -779,6 +1062,8 @@ def extract_swiggy_candidates(
                     rest_name = clean_name(rest_info.get("name", "Swiggy Restaurant"))
                     display_rest = format_rest_with_locality(rest_name, locality)
 
+                    del_fee, del_src, pack_fee = _extract_swiggy_fees(rest_info, dist_km)
+                    sw_offers = _extract_swiggy_offers(rest_info)
                     candidates.append({
                         "dish_name": dish_clean,
                         "restaurant": display_rest,
@@ -786,6 +1071,11 @@ def extract_swiggy_candidates(
                         "locality": locality,
                         "slug_locality": slug_loc,
                         "base_price": price,
+                        "delivery_fee": del_fee,
+                        "delivery_fee_source": del_src,
+                        "packaging_fee": pack_fee,
+                        "platform_fee": SWIGGY_PLATFORM_FEE,
+                        "offers": sw_offers,
                         "distance_km": dist_km,
                         "is_open": is_open,
                         "url": build_swiggy_direct_url(rest_info, dish_clean, raw_city_slug),
@@ -912,10 +1202,12 @@ def pick_swiggy_items(candidates: list, dish: str, brand: str = "", limit: int =
             "slug_locality": item.get("slug_locality", ""),
             "dish_name": item["dish_name"],
             "base_price": item["base_price"],
-            "delivery_fee": 35,
-            "packaging_fee": 20,
-            "platform_fee": 10,
+            "delivery_fee": item.get("delivery_fee", _estimate_delivery_fee(item.get("distance_km", 2.5), "Swiggy")),
+            "delivery_fee_source": item.get("delivery_fee_source", "est"),
+            "packaging_fee": item.get("packaging_fee", DEFAULT_PACKAGING_FEE),
+            "platform_fee": item.get("platform_fee", SWIGGY_PLATFORM_FEE),
             "discount": 0,
+            "offers": item.get("offers") or [],
             "distance_km": item.get("distance_km", 99.0),
             "is_open": item.get("is_open", True),
             "url": item["url"],
@@ -1019,6 +1311,8 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
                         slug_loc = _extract_locality_from_swiggy_slug(slugs.get("restaurant") or "", r_info.get("name") or "")
                         r_name = clean_name(r_info.get("name", format_brand_display(brand)))
                         disp_rest = format_rest_with_locality(r_name, locality)
+                        del_fee, del_src, pack_fee = _extract_swiggy_fees(r_info, r_obj["distance_km"])
+                        sw_offers = _extract_swiggy_offers(r_info, menu_data)
                         batch = []
                         for best in matches[:5]:
                             batch.append({
@@ -1029,10 +1323,12 @@ def _fetch_swiggy_sync(dish: str, location: str, brand: str, lat: float, lng: fl
                                 "slug_locality": slug_loc,
                                 "dish_name": best["name"],
                                 "base_price": best["price"],
-                                "delivery_fee": 35,
-                                "packaging_fee": 20,
-                                "platform_fee": 10,
+                                "delivery_fee": del_fee,
+                                "delivery_fee_source": del_src,
+                                "packaging_fee": pack_fee,
+                                "platform_fee": SWIGGY_PLATFORM_FEE,
                                 "discount": 0,
+                                "offers": sw_offers,
                                 "distance_km": r_obj["distance_km"],
                                 "is_open": r_obj["is_open"],
                                 "url": build_swiggy_direct_url(r_info, best["name"], raw_city_slug),
@@ -1537,6 +1833,11 @@ def _extract_zomato_menu_and_meta(text: str):
         try:
             parsed = json.loads(stripped)
             meta = _extract_zomato_rest_meta(parsed)
+            z_offers, z_del, z_del_src, z_pack = _extract_zomato_offers_and_fees(parsed, 99.0)
+            meta["offers"] = z_offers
+            meta["delivery_fee"] = z_del if z_del_src == "live" else None
+            meta["delivery_fee_source"] = z_del_src
+            meta["packaging_fee"] = z_pack
             _extract_zomato_menulist(parsed, dishes, seen)
             if not dishes:
                 _walk_zomato_json(parsed, dishes, seen)
@@ -1550,6 +1851,11 @@ def _extract_zomato_menu_and_meta(text: str):
             unescaped = _decode_js_double_quoted(m_state.group(1))
             parsed = json.loads(unescaped)
             meta = _extract_zomato_rest_meta(parsed)
+            z_offers, z_del, z_del_src, z_pack = _extract_zomato_offers_and_fees(parsed, 99.0)
+            meta["offers"] = z_offers
+            meta["delivery_fee"] = z_del if z_del_src == "live" else None
+            meta["delivery_fee_source"] = z_del_src
+            meta["packaging_fee"] = z_pack
             _extract_zomato_menulist(parsed, dishes, seen)
             if not dishes:
                 _walk_zomato_json(parsed, dishes, seen)
@@ -2098,6 +2404,10 @@ def _run_zomato_session(
                 "dist_km": dist_km,
                 "is_open": is_open,
                 "store_url": store_url,
+                "offers": meta.get("offers") or [],
+                "delivery_fee": meta.get("delivery_fee") if meta.get("delivery_fee") is not None else _estimate_delivery_fee(dist_km, "Zomato"),
+                "delivery_fee_source": meta.get("delivery_fee_source") if meta.get("delivery_fee") is not None else "est",
+                "packaging_fee": meta.get("packaging_fee", DEFAULT_PACKAGING_FEE),
                 "matches": matches[:10],
             })
 
@@ -2113,10 +2423,12 @@ def _run_zomato_session(
                     "locality": chosen["locality"],
                     "dish_name": exact_name,
                     "base_price": best["price"],
-                    "delivery_fee": 40,
-                    "packaging_fee": 20,
-                    "platform_fee": 10,
+                    "delivery_fee": chosen["delivery_fee"],
+                    "delivery_fee_source": chosen["delivery_fee_source"],
+                    "packaging_fee": chosen["packaging_fee"],
+                    "platform_fee": ZOMATO_PLATFORM_FEE,
                     "discount": 0,
+                    "offers": chosen["offers"],
                     "distance_km": chosen["dist_km"],
                     "is_open": chosen["is_open"],
                     "url": build_zomato_order_url(chosen["store_url"], exact_name),
@@ -2195,6 +2507,8 @@ def _run_zomato_session(
                         continue
                     disp_loc = meta.get("locality") or ""
                     final_title = format_rest_with_locality(final_title, disp_loc)
+                    z_del_f = meta.get("delivery_fee") if meta.get("delivery_fee") is not None else _estimate_delivery_fee(dist_km, "Zomato")
+                    z_del_s = meta.get("delivery_fee_source") if meta.get("delivery_fee") is not None else "est"
                     items.append({
                         "app": "Zomato",
                         "query_dish": dish,
@@ -2202,10 +2516,12 @@ def _run_zomato_session(
                         "locality": disp_loc,
                         "dish_name": best["name"],
                         "base_price": best["price"],
-                        "delivery_fee": 40,
-                        "packaging_fee": 20,
-                        "platform_fee": 10,
+                        "delivery_fee": z_del_f,
+                        "delivery_fee_source": z_del_s,
+                        "packaging_fee": meta.get("packaging_fee", DEFAULT_PACKAGING_FEE),
+                        "platform_fee": ZOMATO_PLATFORM_FEE,
                         "discount": 0,
+                        "offers": meta.get("offers") or [],
                         "distance_km": dist_km,
                         "is_open": is_open,
                         "url": build_zomato_order_url(store_url, best["name"]),
