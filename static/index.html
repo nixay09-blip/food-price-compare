@@ -24,18 +24,62 @@
             border: 1px dashed currentColor;
             background: transparent;
             color: inherit;
-            opacity: 0.8;
+            opacity: 0.82;
             cursor: pointer;
-            transition: opacity 0.15s, transform 0.1s;
+            transition: opacity 0.15s, transform 0.1s, background 0.15s, border-color 0.15s;
         }
         .coupon-tag:hover {
             opacity: 1;
             transform: translateY(-1px);
         }
+        .coupon-tag.active {
+            border-style: solid;
+            background: rgba(22, 163, 74, 0.14);
+            color: #15803d;
+            border-color: #16a34a;
+            opacity: 1;
+        }
+        [data-theme="dark"] .coupon-tag.active {
+            background: rgba(34, 197, 94, 0.22);
+            color: #4ade80;
+            border-color: #4ade80;
+        }
+        .coupon-tag.locked {
+            opacity: 0.55;
+        }
+        .coupon-tag.locked:hover {
+            opacity: 0.78;
+        }
         .coupon-label {
             font-size: 11px;
-            opacity: 0.6;
+            opacity: 0.62;
             margin-right: 2px;
+        }
+        .fee-badge {
+            display: inline-block;
+            font-size: 9px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+            padding: 1px 5px;
+            border-radius: 4px;
+            margin-left: 5px;
+            vertical-align: middle;
+            background: rgba(22, 163, 74, 0.12);
+            color: #15803d;
+        }
+        .fee-badge.est {
+            background: rgba(128, 128, 128, 0.15);
+            color: inherit;
+            opacity: 0.75;
+        }
+        [data-theme="dark"] .fee-badge {
+            background: rgba(34, 197, 94, 0.2);
+            color: #4ade80;
+        }
+        [data-theme="dark"] .fee-badge.est {
+            background: rgba(255, 255, 255, 0.14);
+            color: inherit;
         }
         .status-pill {
             display: inline-flex;
@@ -163,7 +207,7 @@
                     <span class="dot dot-zomato"></span>Zomato Gold
                 </button>
                 <button type="button" id="couponBtn" class="toggle-chip" aria-pressed="false">
-                    Est. Coupon
+                    Best Coupon
                 </button>
             </div>
             <div class="right-controls">
@@ -242,7 +286,7 @@
             <div class="modal-header">
                 <div>
                     <h3 id="cartModalHeading">Multi-Item Cart Comparison</h3>
-                    <p class="modal-sub">Full bill breakdown with active membership and coupon toggles</p>
+                    <p class="modal-sub">Live offers, GST (5% food/pack + 18% platform), and active membership toggles</p>
                 </div>
                 <button type="button" id="closeCartModalBtn" class="icon-btn" aria-label="Close Cart">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -262,9 +306,9 @@
         const RENDER_BACKEND = "https://food-price-compare-237l.onrender.com";
         const API_BASE = window.location.hostname.endsWith("vercel.app") ? RENDER_BACKEND : "";
 
-        const APP_COUPONS = {
-            Swiggy: ["SWIGGYIT", "TRYNEW"],
-            Zomato: ["TRYNEW", "WELCOME50"]
+        const DEFAULTS = {
+            Swiggy: { delivery: 39, packaging: 10, platform: 12, freeMin: 149 },
+            Zomato: { delivery: 35, packaging: 10, platform: 14.99, freeMin: 199 }
         };
 
         const els = {
@@ -314,6 +358,8 @@
             swiggyOne: false,
             zomatoGold: false,
             applyCoupon: false,
+            selectedCoupons: { Swiggy: null, Zomato: null },
+            cartSelectedCoupons: { Swiggy: null, Zomato: null },
             appFilter: "ALL",
             budgetMax: 0,
             sortBy: "final",
@@ -358,6 +404,10 @@
             return Number.isInteger(n) ? String(n) : n.toFixed(2);
         }
 
+        function calcGst(sub, pack, plat, discount = 0) {
+            return +((Math.max(0, sub - discount + pack) * 0.05) + (plat * 0.18)).toFixed(2);
+        }
+
         function formatLocDisplay(label, city) {
             const cleanLabel = (label || "").trim();
             const cleanCity = (city || "").trim();
@@ -371,6 +421,12 @@
             return isOpen
                 ? ` <span class="status-pill open">Open</span>`
                 : ` <span class="status-pill closed">Closed</span>`;
+        }
+
+        function renderFeeBadge(source) {
+            return source === "live"
+                ? `<span class="fee-badge">Live</span>`
+                : `<span class="fee-badge est">Est</span>`;
         }
 
         function formatDistTag(item) {
@@ -508,7 +564,8 @@
             if (!e.target.closest(".ac-wrap")) closeAllDropdowns();
         });
 
-        function setupAutocomplete({ input, menu, endpoint, isLocation = false, isDish = false, onSelect }) {
+
+                function setupAutocomplete({ input, menu, endpoint, isLocation = false, isDish = false, onSelect }) {
             let activeIdx = -1;
             let items = [];
             let reqSeq = 0;
@@ -791,13 +848,89 @@
 
         function buildSmartHref(appName, webUrl) { return webUrl; }
 
-        function renderCouponChips(appName) {
-            const codes = APP_COUPONS[appName] || [];
-            if (!codes.length) return "";
+        // ---------- LIVE COUPON ENGINE ----------
+        function computeOfferDiscount(offer, sub) {
+            if (!offer || sub <= 0) return 0;
+            const minOrder = Number(offer.min_order || 0);
+            if (minOrder > 0 && sub < minOrder) return 0;
+            if (offer.type === "percent") {
+                const raw = (sub * Number(offer.value || 0)) / 100;
+                const cap = offer.max_discount ? Number(offer.max_discount) : raw;
+                return Math.min(sub, +Math.min(raw, cap).toFixed(2));
+            }
+            return Math.min(sub, +Number(offer.value || 0).toFixed(2));
+        }
+
+        function pickBestOffer(offers, sub) {
+            let best = null;
+            let bestAmt = 0;
+            for (const o of (offers || [])) {
+                const amt = computeOfferDiscount(o, sub);
+                if (amt > bestAmt) {
+                    bestAmt = amt;
+                    best = o;
+                }
+            }
+            return { offer: best, discount: bestAmt };
+        }
+
+        function getOfferKey(offer) {
+            return (offer && (offer.code || offer.label)) ? String(offer.code || offer.label) : "";
+        }
+
+        function resolveActiveCoupon(appName, offers, sub, ctx = "page") {
+            const list = Array.isArray(offers) ? offers : [];
+            const store = ctx === "cart" ? state.cartSelectedCoupons : state.selectedCoupons;
+            const chosenKey = store[appName];
+            if (chosenKey === "__NONE__") {
+                return { offer: null, discount: 0 };
+            }
+            if (chosenKey) {
+                const found = list.find(o => getOfferKey(o) === chosenKey);
+                if (found) {
+                    const amt = computeOfferDiscount(found, sub);
+                    if (amt > 0) return { offer: found, discount: amt };
+                }
+            }
+            if (state.applyCoupon) {
+                return pickBestOffer(list, sub);
+            }
+            return { offer: null, discount: 0 };
+        }
+
+        function renderCouponChips(appName, offers, sub, activeOffer, ctx = "page") {
+            const list = Array.isArray(offers) ? offers : [];
+            if (!list.length) {
+                return `<div class="coupon-strip"><span class="coupon-label">No public restaurant offer listed &mdash; check personal offers in app</span></div>`;
+            }
+            const activeKey = activeOffer ? getOfferKey(activeOffer) : "";
             return `
                 <div class="coupon-strip">
-                    <span class="coupon-label">Coupons:</span>
-                    ${codes.map(code => `<button type="button" class="coupon-tag" data-copy-coupon="${code}" title="Click to copy coupon">${code}</button>`).join("")}
+                    <span class="coupon-label">Live Offers:</span>
+                    ${list.map(o => {
+                        const key = getOfferKey(o);
+                        const minOrder = Number(o.min_order || 0);
+                        const locked = minOrder > 0 && sub < minOrder;
+                        const needMore = locked ? Math.ceil(minOrder - sub) : 0;
+                        const isActive = !locked && key === activeKey;
+                        const shortLabel = String(o.label || "").split(" above")[0];
+                        const chipText = o.code
+                            ? (locked ? `${o.code} · +₹${needMore}` : `${o.code} · ${shortLabel}`)
+                            : (locked ? `${shortLabel} · +₹${needMore}` : o.label);
+                        const titleText = locked
+                            ? `Add ₹${needMore} more to unlock (Min order ₹${minOrder})`
+                            : (isActive ? "Applied — click to remove" : "Click to apply & copy coupon");
+                        return `<button type="button" class="coupon-tag ${isActive ? 'active' : ''} ${locked ? 'locked' : ''}"
+                            data-apply-coupon="${escapeHtml(key)}"
+                            data-coupon-app="${escapeHtml(appName)}"
+                            data-coupon-code="${escapeHtml(o.code || '')}"
+                            data-coupon-min="${minOrder}"
+                            data-coupon-need="${needMore}"
+                            data-coupon-locked="${locked ? '1' : '0'}"
+                            data-coupon-active="${isActive ? '1' : '0'}"
+                            data-coupon-ctx="${ctx}"
+                            title="${escapeHtml(titleText)}">${escapeHtml(chipText)}</button>`;
+                    }).join("")}
                 </div>
             `;
         }
@@ -888,6 +1021,10 @@
                 state[key] = !state[key];
                 btn.classList.toggle("active", state[key]);
                 btn.setAttribute("aria-pressed", String(state[key]));
+                if (key === "applyCoupon") {
+                    state.selectedCoupons = { Swiggy: null, Zomato: null };
+                    state.cartSelectedCoupons = { Swiggy: null, Zomato: null };
+                }
                 if (state.lastData) renderAll(state.lastData);
                 renderCartUI();
             });
@@ -923,7 +1060,10 @@
             const opts = (d.target_brand_options?.length ? d.target_brand_options : d.other_options || []).map(calcPrice);
             const lines = [
                 `Food Compare: ${d.brand ? d.brand + " - " : ""}${d.dish} (${d.area || d.location})`,
-                ...opts.slice(0, 5).map(o => `- ${o.app} (${o.restaurant}${o.is_open === false ? " · Closed" : ""}): ₹${Math.round(o.calc_final)}`)
+                ...opts.slice(0, 5).map(o => {
+                    const cTag = o.coupon_discount > 0 && o.active_offer?.code ? ` [Coupon ${o.active_offer.code} -₹${fmtMoney(o.coupon_discount)}]` : "";
+                    return `- ${o.app} (${o.restaurant}${o.is_open === false ? " · Closed" : ""}): ₹${fmtMoney(o.calc_final)}${cTag}`;
+                })
             ];
             await copyText(lines.join("\n"), "Price summary copied.");
         });
@@ -942,17 +1082,15 @@
                 canonBrandKey(c.restaurant) === itemBrandKey
             );
 
-            let swiggyPrice = item.app === "Swiggy" ? item.base_price : null;
-            let zomatoPrice = item.app === "Zomato" ? item.base_price : null;
-            let swiggyUrl = item.app === "Swiggy" ? item.url : "";
-            let zomatoUrl = item.app === "Zomato" ? item.url : "";
+            let swiggyMeta = item.app === "Swiggy" ? item : null;
+            let zomatoMeta = item.app === "Zomato" ? item : null;
 
             if (state.lastData) {
                 const pool = [...(state.lastData.target_brand_options || []), ...(state.lastData.other_options || [])];
                 for (const p of pool) {
                     if (canonBrandKey(p.restaurant) === itemBrandKey) {
-                        if (p.app === "Swiggy" && !swiggyPrice) { swiggyPrice = p.base_price; swiggyUrl = p.url; }
-                        if (p.app === "Zomato" && !zomatoPrice) { zomatoPrice = p.base_price; zomatoUrl = p.url; }
+                        if (p.app === "Swiggy" && !swiggyMeta) swiggyMeta = p;
+                        if (p.app === "Zomato" && !zomatoMeta) zomatoMeta = p;
                     }
                 }
             }
@@ -961,17 +1099,43 @@
 
             if (existing) {
                 existing.qty += state.qty;
-                if (swiggyPrice) { existing.swiggyPrice = swiggyPrice; existing.swiggyUrl = swiggyUrl; }
-                if (zomatoPrice) { existing.zomatoPrice = zomatoPrice; existing.zomatoUrl = zomatoUrl; }
+                if (swiggyMeta) {
+                    existing.swiggyPrice = swiggyMeta.base_price;
+                    existing.swiggyUrl = swiggyMeta.url;
+                    existing.swiggyDelFee = swiggyMeta.delivery_fee;
+                    existing.swiggyDelSource = swiggyMeta.delivery_fee_source || "est";
+                    existing.swiggyPackFee = swiggyMeta.packaging_fee;
+                    existing.swiggyPlatFee = swiggyMeta.platform_fee;
+                    existing.swiggyOffers = Array.isArray(swiggyMeta.offers) ? swiggyMeta.offers : [];
+                }
+                if (zomatoMeta) {
+                    existing.zomatoPrice = zomatoMeta.base_price;
+                    existing.zomatoUrl = zomatoMeta.url;
+                    existing.zomatoDelFee = zomatoMeta.delivery_fee;
+                    existing.zomatoDelSource = zomatoMeta.delivery_fee_source || "est";
+                    existing.zomatoPackFee = zomatoMeta.packaging_fee;
+                    existing.zomatoPlatFee = zomatoMeta.platform_fee;
+                    existing.zomatoOffers = Array.isArray(zomatoMeta.offers) ? zomatoMeta.offers : [];
+                }
             } else {
                 state.cart.push({
                     dish_name: item.dish_name,
                     restaurant: cleanBrandLabel,
                     qty: state.qty,
-                    swiggyPrice: swiggyPrice || item.base_price,
-                    zomatoPrice: zomatoPrice || item.base_price,
-                    swiggyUrl: swiggyUrl || `https://www.swiggy.com/search?query=${encodeURIComponent(cleanBrandLabel + " " + item.dish_name)}`,
-                    zomatoUrl: zomatoUrl || "https://www.zomato.com"
+                    swiggyPrice: swiggyMeta ? swiggyMeta.base_price : item.base_price,
+                    zomatoPrice: zomatoMeta ? zomatoMeta.base_price : item.base_price,
+                    swiggyUrl: swiggyMeta ? swiggyMeta.url : `https://www.swiggy.com/search?query=${encodeURIComponent(cleanBrandLabel + " " + item.dish_name)}`,
+                    zomatoUrl: zomatoMeta ? zomatoMeta.url : "https://www.zomato.com",
+                    swiggyDelFee: swiggyMeta ? swiggyMeta.delivery_fee : DEFAULTS.Swiggy.delivery,
+                    swiggyDelSource: swiggyMeta ? (swiggyMeta.delivery_fee_source || "est") : "est",
+                    swiggyPackFee: swiggyMeta ? swiggyMeta.packaging_fee : DEFAULTS.Swiggy.packaging,
+                    swiggyPlatFee: swiggyMeta ? swiggyMeta.platform_fee : DEFAULTS.Swiggy.platform,
+                    swiggyOffers: swiggyMeta && Array.isArray(swiggyMeta.offers) ? swiggyMeta.offers : [],
+                    zomatoDelFee: zomatoMeta ? zomatoMeta.delivery_fee : DEFAULTS.Zomato.delivery,
+                    zomatoDelSource: zomatoMeta ? (zomatoMeta.delivery_fee_source || "est") : "est",
+                    zomatoPackFee: zomatoMeta ? zomatoMeta.packaging_fee : DEFAULTS.Zomato.packaging,
+                    zomatoPlatFee: zomatoMeta ? zomatoMeta.platform_fee : DEFAULTS.Zomato.platform,
+                    zomatoOffers: zomatoMeta && Array.isArray(zomatoMeta.offers) ? zomatoMeta.offers : []
                 });
             }
 
@@ -991,6 +1155,7 @@
 
         function clearCart() {
             state.cart = [];
+            state.cartSelectedCoupons = { Swiggy: null, Zomato: null };
             saveCart();
             renderCartUI();
             els.cartModal.classList.add("hidden");
@@ -1003,27 +1168,66 @@
         document.getElementById("closeCartModalBtn").addEventListener("click", () => els.cartModal.classList.add("hidden"));
         els.cartModal.addEventListener("click", (e) => { if (e.target === els.cartModal) els.cartModal.classList.add("hidden"); });
 
-        function calculateFullCartTotals() {
+
+                function calculateFullCartTotals() {
             const totalQty = state.cart.reduce((s, i) => s + i.qty, 0);
+            const first = state.cart[0] || {};
             const swiggySub = +state.cart.reduce((s, i) => s + (i.swiggyPrice * i.qty), 0).toFixed(2);
             const zomatoSub = +state.cart.reduce((s, i) => s + (i.zomatoPrice * i.qty), 0).toFixed(2);
 
-            const swiggyDel = state.swiggyOne ? 0 : 35;
-            const swiggyDelNote = (state.swiggyOne && swiggySub < 149) ? " (Min ₹149)" : "";
-            const zomatoDel = state.zomatoGold ? 0 : 40;
-            const zomatoDelNote = (state.zomatoGold && zomatoSub < 199) ? " (Min ₹199)" : "";
+            const swBaseDel = first.swiggyDelFee ?? DEFAULTS.Swiggy.delivery;
+            const swDelSrc = first.swiggyDelSource || "est";
+            let swiggyDel = swBaseDel;
+            let swiggyDelNote = "";
+            if (state.swiggyOne) {
+                if (swiggySub >= DEFAULTS.Swiggy.freeMin) {
+                    swiggyDel = 0;
+                    swiggyDelNote = " (One)";
+                } else {
+                    swiggyDelNote = ` (One min ₹${DEFAULTS.Swiggy.freeMin})`;
+                }
+            }
 
-            const pack = 20 * totalQty;
-            const platform = 10;
-            const swiggyGst = +(swiggySub * 0.05).toFixed(2);
-            const zomatoGst = +(zomatoSub * 0.05).toFixed(2);
-            const swiggyCoupon = state.applyCoupon ? Math.min(100, Math.max(20, Math.round(swiggySub * 0.2))) : 0;
-            const zomatoCoupon = state.applyCoupon ? Math.min(100, Math.max(20, Math.round(zomatoSub * 0.2))) : 0;
+            const zBaseDel = first.zomatoDelFee ?? DEFAULTS.Zomato.delivery;
+            const zDelSrc = first.zomatoDelSource || "est";
+            let zomatoDel = zBaseDel;
+            let zomatoDelNote = "";
+            if (state.zomatoGold) {
+                if (zomatoSub >= DEFAULTS.Zomato.freeMin) {
+                    zomatoDel = 0;
+                    zomatoDelNote = " (Gold)";
+                } else {
+                    zomatoDelNote = ` (Gold min ₹${DEFAULTS.Zomato.freeMin})`;
+                }
+            }
+
+            const swiggyPack = +state.cart.reduce((s, i) => s + ((i.swiggyPackFee ?? DEFAULTS.Swiggy.packaging) * i.qty), 0).toFixed(2);
+            const zomatoPack = +state.cart.reduce((s, i) => s + ((i.zomatoPackFee ?? DEFAULTS.Zomato.packaging) * i.qty), 0).toFixed(2);
+            const swiggyPlatform = first.swiggyPlatFee ?? DEFAULTS.Swiggy.platform;
+            const zomatoPlatform = first.zomatoPlatFee ?? DEFAULTS.Zomato.platform;
+
+            const swiggyOffers = Array.isArray(first.swiggyOffers) ? first.swiggyOffers : [];
+            const zomatoOffers = Array.isArray(first.zomatoOffers) ? first.zomatoOffers : [];
+            const swRes = resolveActiveCoupon("Swiggy", swiggyOffers, swiggySub, "cart");
+            const zRes = resolveActiveCoupon("Zomato", zomatoOffers, zomatoSub, "cart");
+
+            const swiggyGst = calcGst(swiggySub, swiggyPack, swiggyPlatform, swRes.discount);
+            const zomatoGst = calcGst(zomatoSub, zomatoPack, zomatoPlatform, zRes.discount);
 
             return {
                 totalQty,
-                swiggy: { sub: swiggySub, del: swiggyDel, delNote: swiggyDelNote, pack, platform, gst: swiggyGst, coupon: swiggyCoupon, total: Math.max(0, +(swiggySub + swiggyDel + pack + platform + swiggyGst - swiggyCoupon).toFixed(2)) },
-                zomato: { sub: zomatoSub, del: zomatoDel, delNote: zomatoDelNote, pack, platform, gst: zomatoGst, coupon: zomatoCoupon, total: Math.max(0, +(zomatoSub + zomatoDel + pack + platform + zomatoGst - zomatoCoupon).toFixed(2)) }
+                swiggy: {
+                    sub: swiggySub, del: swiggyDel, delSrc: swDelSrc, delNote: swiggyDelNote,
+                    pack: swiggyPack, platform: swiggyPlatform, gst: swiggyGst,
+                    offers: swiggyOffers, activeOffer: swRes.offer, coupon: swRes.discount,
+                    total: Math.max(0, +(swiggySub + swiggyDel + swiggyPack + swiggyPlatform + swiggyGst - swRes.discount).toFixed(2))
+                },
+                zomato: {
+                    sub: zomatoSub, del: zomatoDel, delSrc: zDelSrc, delNote: zomatoDelNote,
+                    pack: zomatoPack, platform: zomatoPlatform, gst: zomatoGst,
+                    offers: zomatoOffers, activeOffer: zRes.offer, coupon: zRes.discount,
+                    total: Math.max(0, +(zomatoSub + zomatoDel + zomatoPack + zomatoPlatform + zomatoGst - zRes.discount).toFixed(2))
+                }
             };
         }
 
@@ -1038,7 +1242,7 @@
             const diff = Math.round(Math.abs(bills.swiggy.total - bills.zomato.total));
             const winner = bills.swiggy.total <= bills.zomato.total ? "Swiggy" : "Zomato";
             els.cartTitle.textContent = `Compare Cart (${totalItems} ${totalItems === 1 ? 'item' : 'items'})`;
-            els.cartSub.textContent = `Swiggy: ₹${Math.round(bills.swiggy.total)}  |  Zomato: ₹${Math.round(bills.zomato.total)}${diff > 0 ? `  |  Save ₹${diff} on ${winner}` : ''}`;
+            els.cartSub.textContent = `Swiggy: ₹${fmtMoney(bills.swiggy.total)}  |  Zomato: ₹${fmtMoney(bills.zomato.total)}${diff > 0 ? `  |  Save ₹${diff} on ${winner}` : ''}`;
             els.cartBar.classList.remove("hidden");
 
             els.cartItemsList.innerHTML = state.cart.map((item, idx) => `
@@ -1059,38 +1263,27 @@
             els.cartItemsList.querySelectorAll("[data-cart-inc]").forEach(b => b.addEventListener("click", () => updateCartItemQty(Number(b.dataset.cartInc), 1)));
 
             const swiggyWins = bills.swiggy.total <= bills.zomato.total;
-            els.cartBillComparison.innerHTML = `
-                <div class="battle-card ${swiggyWins ? 'winner-battle' : ''}">
-                    <div class="battle-head"><span class="app-label"><span class="dot dot-swiggy"></span>Swiggy Cart</span>${swiggyWins ? '<span class="win-tag">Lowest</span>' : ''}</div>
-                    <div class="battle-price">₹${Math.round(bills.swiggy.total)}</div>
+            const buildCartCol = (appName, b, wins, fallbackUrl, urlKey) => `
+                <div class="battle-card ${wins ? 'winner-battle' : ''}">
+                    <div class="battle-head"><span class="app-label"><span class="dot ${getDotClass(appName)}"></span>${appName} Cart</span>${wins ? '<span class="win-tag">Lowest</span>' : ''}</div>
+                    <div class="battle-price">₹${Math.round(b.total)}</div>
                     <div class="receipt">
-                        <div><span>Items (${bills.totalQty})</span><span>₹${fmtMoney(bills.swiggy.sub)}</span></div>
-                        <div><span>Delivery</span><span>${bills.swiggy.del === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + bills.swiggy.delNote + '</small>' : '₹' + fmtMoney(bills.swiggy.del)}</span></div>
-                        <div><span>Packaging &amp; Platform</span><span>₹${fmtMoney(bills.swiggy.pack + bills.swiggy.platform)}</span></div>
-                        <div><span>GST (5%)</span><span>₹${fmtMoney(bills.swiggy.gst)}</span></div>
-                        ${bills.swiggy.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${fmtMoney(bills.swiggy.coupon)}</span></div>` : ''}
+                        <div><span>Items (${bills.totalQty})</span><span>₹${fmtMoney(b.sub)}</span></div>
+                        <div><span>Delivery${b.del === 0 ? '' : renderFeeBadge(b.delSrc)}</span><span>${b.del === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + b.delNote + '</small>' : '₹' + fmtMoney(b.del) + (b.delNote ? '<small class="muted-note">' + b.delNote + '</small>' : '')}</span></div>
+                        <div><span>Packaging &amp; Platform</span><span>₹${fmtMoney(b.pack + b.platform)}</span></div>
+                        <div><span>GST (5% + 18%)</span><span>₹${fmtMoney(b.gst)}</span></div>
+                        ${b.coupon > 0 ? `<div class="green-txt"><span>Coupon${b.activeOffer?.code ? ' (' + escapeHtml(b.activeOffer.code) + ')' : ''}</span><span>-₹${fmtMoney(b.coupon)}</span></div>` : ''}
                     </div>
-                    ${renderCouponChips("Swiggy")}
-                    <a href="${buildSmartHref('Swiggy', state.cart[0]?.swiggyUrl || 'https://www.swiggy.com')}" target="_blank" rel="noopener"
-                       data-order-app="Swiggy" data-order-dish="${escapeHtml(state.cart[0]?.dish_name || '')}"
-                       class="${swiggyWins ? 'cta-btn' : 'secondary-btn'} order-link">Order on Swiggy</a>
-                </div>
-                <div class="battle-card ${!swiggyWins ? 'winner-battle' : ''}">
-                    <div class="battle-head"><span class="app-label"><span class="dot dot-zomato"></span>Zomato Cart</span>${!swiggyWins ? '<span class="win-tag">Lowest</span>' : ''}</div>
-                    <div class="battle-price">₹${Math.round(bills.zomato.total)}</div>
-                    <div class="receipt">
-                        <div><span>Items (${bills.totalQty})</span><span>₹${fmtMoney(bills.zomato.sub)}</span></div>
-                        <div><span>Delivery</span><span>${bills.zomato.del === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + bills.zomato.delNote + '</small>' : '₹' + fmtMoney(bills.zomato.del)}</span></div>
-                        <div><span>Packaging &amp; Platform</span><span>₹${fmtMoney(bills.zomato.pack + bills.zomato.platform)}</span></div>
-                        <div><span>GST (5%)</span><span>₹${fmtMoney(bills.zomato.gst)}</span></div>
-                        ${bills.zomato.coupon > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${fmtMoney(bills.zomato.coupon)}</span></div>` : ''}
-                    </div>
-                    ${renderCouponChips("Zomato")}
-                    <a href="${buildSmartHref('Zomato', state.cart[0]?.zomatoUrl || 'https://www.zomato.com')}" target="_blank" rel="noopener"
-                       data-order-app="Zomato" data-order-dish="${escapeHtml(state.cart[0]?.dish_name || '')}"
-                       class="${!swiggyWins ? 'cta-btn' : 'secondary-btn'} order-link">Order on Zomato</a>
+                    ${renderCouponChips(appName, b.offers, b.sub, b.activeOffer, "cart")}
+                    <a href="${buildSmartHref(appName, state.cart[0]?.[urlKey] || fallbackUrl)}" target="_blank" rel="noopener"
+                       data-order-app="${appName}" data-order-dish="${escapeHtml(state.cart[0]?.dish_name || '')}"
+                       class="${wins ? 'cta-btn' : 'secondary-btn'} order-link">Order on ${appName}</a>
                 </div>
             `;
+
+            els.cartBillComparison.innerHTML =
+                buildCartCol("Swiggy", bills.swiggy, swiggyWins, "https://www.swiggy.com", "swiggyUrl") +
+                buildCartCol("Zomato", bills.zomato, !swiggyWins, "https://www.zomato.com", "zomatoUrl");
         }
 
         // ---------- SEARCH & RENDER ----------
@@ -1108,6 +1301,8 @@
             if (state.selectedLoc.lat) { newUrl.searchParams.set("lat", state.selectedLoc.lat); newUrl.searchParams.set("lng", state.selectedLoc.lng); }
             window.history.replaceState({}, "", newUrl);
 
+            state.selectedCoupons = { Swiggy: null, Zomato: null };
+
             els.primarySection.classList.add("hidden");
             els.directSection.classList.add("hidden");
             els.sameBrandSection.classList.add("hidden");
@@ -1120,7 +1315,7 @@
             const steps = [
                 `Finding nearest open Swiggy outlets to ${rawArea}...`,
                 `Finding nearest open Zomato outlets to ${rawArea}...`,
-                "Matching exact dish variants & calculating bills..."
+                "Extracting live offers, fees & matching exact dishes..."
             ];
             let idx = 0;
             els.loadingText.textContent = steps[0];
@@ -1189,17 +1384,47 @@
         }
 
         function calcPrice(item) {
-            const sub = +(item.base_price * state.qty).toFixed(2);
-            let del = item.delivery_fee;
+            const defs = DEFAULTS[item.app] || DEFAULTS.Swiggy;
+            const sub = +(Number(item.base_price || 0) * state.qty).toFixed(2);
+            const baseDel = item.delivery_fee !== undefined && item.delivery_fee !== null ? Number(item.delivery_fee) : defs.delivery;
+            const delSrc = item.delivery_fee_source || "est";
+
+            let del = baseDel;
             let delNote = "";
-            if (state.swiggyOne && item.app === "Swiggy") { del = 0; if (sub < 149) delNote = " (Min ₹149)"; }
-            if (state.zomatoGold && item.app === "Zomato") { del = 0; if (sub < 199) delNote = " (Min ₹199)"; }
-            const pack = item.packaging_fee * state.qty;
-            const platform = item.platform_fee;
-            const gst = +(sub * 0.05).toFixed(2);
-            const coupon = state.applyCoupon ? Math.min(100, Math.max(20, Math.round(sub * 0.2))) : 0;
-            const total = Math.max(0, +(sub + del + pack + platform + gst - item.discount - coupon).toFixed(2));
-            return { ...item, item_subtotal: sub, active_delivery: del, del_note: delNote, active_pack: pack, active_gst: gst, coupon_discount: coupon, calc_final: total };
+            if (state.swiggyOne && item.app === "Swiggy") {
+                if (sub >= defs.freeMin) { del = 0; delNote = " (One)"; }
+                else { delNote = ` (One min ₹${defs.freeMin})`; }
+            }
+            if (state.zomatoGold && item.app === "Zomato") {
+                if (sub >= defs.freeMin) { del = 0; delNote = " (Gold)"; }
+                else { delNote = ` (Gold min ₹${defs.freeMin})`; }
+            }
+
+            const unitPack = item.packaging_fee !== undefined && item.packaging_fee !== null ? Number(item.packaging_fee) : defs.packaging;
+            const pack = +(unitPack * state.qty).toFixed(2);
+            const platform = item.platform_fee !== undefined && item.platform_fee !== null ? Number(item.platform_fee) : defs.platform;
+            const baseDisc = Number(item.discount || 0);
+            const offers = Array.isArray(item.offers) ? item.offers : [];
+
+            const couponRes = resolveActiveCoupon(item.app, offers, sub, "page");
+            const totalDisc = +(baseDisc + couponRes.discount).toFixed(2);
+            const gst = calcGst(sub, pack, platform, totalDisc);
+            const total = Math.max(0, +(sub + del + pack + platform + gst - totalDisc).toFixed(2));
+
+            return {
+                ...item,
+                item_subtotal: sub,
+                active_delivery: del,
+                active_del_source: delSrc,
+                del_note: delNote,
+                active_pack: pack,
+                active_platform: platform,
+                active_gst: gst,
+                offers,
+                active_offer: couponRes.offer,
+                coupon_discount: couponRes.discount,
+                calc_final: total
+            };
         }
 
         function escapeHtml(str) {
@@ -1308,12 +1533,12 @@
                             <div class="other-meta" style="margin-bottom:8px;">${escapeHtml(item.restaurant)}${formatDistTag(item)}</div>
                             <div class="receipt">
                                 <div><span>Item (${state.qty}x)</span><span>₹${fmtMoney(item.item_subtotal)}</span></div>
-                                <div><span>Delivery</span><span>${item.active_delivery === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + item.del_note + '</small>' : '₹' + fmtMoney(item.active_delivery)}</span></div>
-                                <div><span>Packaging &amp; Platform</span><span>₹${fmtMoney(item.active_pack + item.platform_fee)}</span></div>
-                                <div><span>GST (5%)</span><span>₹${fmtMoney(item.active_gst)}</span></div>
-                                ${item.coupon_discount > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${fmtMoney(item.coupon_discount)}</span></div>` : ''}
+                                <div><span>Delivery${item.active_delivery === 0 ? '' : renderFeeBadge(item.active_del_source)}</span><span>${item.active_delivery === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + item.del_note + '</small>' : '₹' + fmtMoney(item.active_delivery) + (item.del_note ? '<small class="muted-note">' + item.del_note + '</small>' : '')}</span></div>
+                                <div><span>Packaging &amp; Platform</span><span>₹${fmtMoney(item.active_pack + item.active_platform)}</span></div>
+                                <div><span>GST (5% + 18%)</span><span>₹${fmtMoney(item.active_gst)}</span></div>
+                                ${item.coupon_discount > 0 ? `<div class="green-txt"><span>Coupon${item.active_offer?.code ? ' (' + escapeHtml(item.active_offer.code) + ')' : ''}</span><span>-₹${fmtMoney(item.coupon_discount)}</span></div>` : ''}
                             </div>
-                            ${renderCouponChips(item.app)}
+                            ${renderCouponChips(item.app, item.offers, item.item_subtotal, item.active_offer, "page")}
                             <div class="card-cta-group card-btn-row">
                                 <button type="button" class="add-cart-btn card-cart-btn" data-battle-app="${appName}">+ Cart</button>
                                 <a href="${buildSmartHref(item.app, item.url)}" target="_blank" rel="noopener"
@@ -1356,12 +1581,12 @@
                         <p class="winner-meta">${escapeHtml(best.restaurant)}${formatDistTag(best)} &middot; <span class="dot ${getDotClass(best.app)}"></span>${best.app}${renderStatusBadge(best)}</p>
                         <div class="receipt winner-receipt">
                             <div><span>Item (${state.qty}x)</span><span>₹${fmtMoney(best.item_subtotal)}</span></div>
-                            <div><span>Delivery</span><span>${best.active_delivery === 0 ? '<strong class="green-txt">FREE</strong>' : '₹' + fmtMoney(best.active_delivery)}</span></div>
-                            <div><span>Packaging &amp; Platform</span><span>₹${fmtMoney(best.active_pack + best.platform_fee)}</span></div>
-                            <div><span>GST (5%)</span><span>₹${fmtMoney(best.active_gst)}</span></div>
-                            ${best.coupon_discount > 0 ? `<div class="green-txt"><span>Est. Coupon</span><span>-₹${fmtMoney(best.coupon_discount)}</span></div>` : ''}
+                            <div><span>Delivery${best.active_delivery === 0 ? '' : renderFeeBadge(best.active_del_source)}</span><span>${best.active_delivery === 0 ? '<strong class="green-txt">FREE</strong><small class="muted-note">' + best.del_note + '</small>' : '₹' + fmtMoney(best.active_delivery) + (best.del_note ? '<small class="muted-note">' + best.del_note + '</small>' : '')}</span></div>
+                            <div><span>Packaging &amp; Platform</span><span>₹${fmtMoney(best.active_pack + best.active_platform)}</span></div>
+                            <div><span>GST (5% + 18%)</span><span>₹${fmtMoney(best.active_gst)}</span></div>
+                            ${best.coupon_discount > 0 ? `<div class="green-txt"><span>Coupon${best.active_offer?.code ? ' (' + escapeHtml(best.active_offer.code) + ')' : ''}</span><span>-₹${fmtMoney(best.coupon_discount)}</span></div>` : ''}
                         </div>
-                        ${renderCouponChips(best.app)}
+                        ${renderCouponChips(best.app, best.offers, best.item_subtotal, best.active_offer, "page")}
                         <div class="winner-btn-row">
                             <button type="button" id="winnerCartBtn" class="add-cart-btn card-cart-btn">+ Cart</button>
                             <a href="${buildSmartHref(best.app, best.url)}" target="_blank" rel="noopener"
@@ -1386,7 +1611,7 @@
                                         <div class="other-info">
                                             <span class="app-name"><span class="dot ${getDotClass(opt.app)}"></span>${opt.app}${renderStatusBadge(opt)}</span>
                                             ${idx === 0 && opt.is_open !== false ? '<span class="win-tag">Lowest</span>' : ''}
-                                            <div class="other-meta">${escapeHtml(opt.dish_name)}${formatDistTag(opt)}</div>
+                                            <div class="other-meta">${escapeHtml(opt.dish_name)}${formatDistTag(opt)}${opt.coupon_discount > 0 && opt.active_offer?.code ? ` &middot; <strong class="green-txt">${escapeHtml(opt.active_offer.code)}</strong>` : ''}</div>
                                         </div>
                                         <div class="other-action">
                                             <span class="other-price">₹${Math.round(opt.calc_final)}</span>
@@ -1427,24 +1652,29 @@
             if (!list.length) {
                 els.othersList.innerHTML = `<p class="empty-msg">No options match the selected platform or price filter.</p>`;
             } else {
-                els.othersList.innerHTML = list.map((item, idx) => `
-                    <div class="other-row ${item.is_open === false ? 'is-closed-item' : ''}">
-                        <div class="other-info">
-                            <div class="other-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(item.dish_name)}${renderStatusBadge(item)}</div>
-                            <div class="other-meta">${escapeHtml(item.restaurant)}${formatDistTag(item)} &middot; <span class="dot ${getDotClass(item.app)}"></span>${item.app} &middot; Item ₹${fmtMoney(item.item_subtotal)}</div>
-                        </div>
-                        <div class="other-action">
-                            <div class="price-stack">
-                                <span class="other-price">₹${Math.round(item.calc_final)}</span>
-                                <span class="price-sub">${state.sortBy === "base" ? `Item ₹${fmtMoney(item.item_subtotal)}` : "Est. Total"}</span>
+                els.othersList.innerHTML = list.map((item, idx) => {
+                    const offerHint = item.offers?.length
+                        ? ` &middot; ${escapeHtml(item.offers[0].code || item.offers[0].label.split(" above")[0])}`
+                        : "";
+                    return `
+                        <div class="other-row ${item.is_open === false ? 'is-closed-item' : ''}">
+                            <div class="other-info">
+                                <div class="other-dish">${state.qty > 1 ? state.qty + 'x ' : ''}${escapeHtml(item.dish_name)}${renderStatusBadge(item)}</div>
+                                <div class="other-meta">${escapeHtml(item.restaurant)}${formatDistTag(item)} &middot; <span class="dot ${getDotClass(item.app)}"></span>${item.app} &middot; Item ₹${fmtMoney(item.item_subtotal)}${offerHint}</div>
                             </div>
-                            <button type="button" class="add-cart-btn" data-cart-idx="${idx}">+ Cart</button>
-                            <a href="${buildSmartHref(item.app, item.url)}" target="_blank" rel="noopener"
-                               data-order-app="${item.app}" data-order-dish="${escapeHtml(item.dish_name)}"
-                               class="mini-btn order-link">${item.is_open === false ? 'View' : 'Order'}</a>
+                            <div class="other-action">
+                                <div class="price-stack">
+                                    <span class="other-price">₹${Math.round(item.calc_final)}</span>
+                                    <span class="price-sub">${state.sortBy === "base" ? `Item ₹${fmtMoney(item.item_subtotal)}` : (item.active_del_source === "live" ? "Live Fee Total" : "Est. Total")}</span>
+                                </div>
+                                <button type="button" class="add-cart-btn" data-cart-idx="${idx}">+ Cart</button>
+                                <a href="${buildSmartHref(item.app, item.url)}" target="_blank" rel="noopener"
+                                   data-order-app="${item.app}" data-order-dish="${escapeHtml(item.dish_name)}"
+                                   class="mini-btn order-link">${item.is_open === false ? 'View' : 'Order'}</a>
+                            </div>
                         </div>
-                    </div>
-                `).join("");
+                    `;
+                }).join("");
 
                 els.othersList.querySelectorAll(".add-cart-btn").forEach(btn => {
                     btn.addEventListener("click", () => addToCart(list[Number(btn.dataset.cartIdx)]));
@@ -1454,10 +1684,38 @@
         }
 
         document.addEventListener("click", (e) => {
-            const couponBtn = e.target.closest("[data-copy-coupon]");
-            if (couponBtn) {
-                const code = couponBtn.dataset.copyCoupon;
-                copyText(code, `Coupon "${code}" copied! Apply at checkout 🎟️`, 3000);
+            const couponEl = e.target.closest("[data-apply-coupon]");
+            if (couponEl) {
+                const key = couponEl.dataset.applyCoupon;
+                const appName = couponEl.dataset.couponApp;
+                const code = couponEl.dataset.couponCode || "";
+                const locked = couponEl.dataset.couponLocked === "1";
+                const isActive = couponEl.dataset.couponActive === "1";
+                const ctx = couponEl.dataset.couponCtx || "page";
+                const minOrder = Number(couponEl.dataset.couponMin || 0);
+                const needMore = Number(couponEl.dataset.couponNeed || 0);
+                const store = ctx === "cart" ? state.cartSelectedCoupons : state.selectedCoupons;
+
+                if (locked) {
+                    const msg = code
+                        ? `Add ₹${needMore} more to apply "${code}" (Min order ₹${minOrder})`
+                        : `Add ₹${needMore} more to unlock this offer (Min order ₹${minOrder})`;
+                    if (code) copyText(code, msg, 3500);
+                    else showToast(msg, 3500);
+                    return;
+                }
+
+                if (isActive) {
+                    store[appName] = "__NONE__";
+                    showToast(`Coupon removed for ${appName}.`, 2500);
+                } else {
+                    store[appName] = key;
+                    if (code) copyText(code, `Applied "${code}" & copied for checkout! 🎟️`, 3200);
+                    else showToast(`Offer applied to ${appName} estimate! 🎟️`, 2800);
+                }
+
+                if (ctx === "cart") renderCartUI();
+                else if (state.lastData) renderAll(state.lastData);
                 return;
             }
 
