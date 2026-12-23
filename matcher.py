@@ -7,6 +7,12 @@ import urllib.request
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
+SWIGGY_DEFAULT_DELIVERY = 39.0
+ZOMATO_DEFAULT_DELIVERY = 35.0
+SWIGGY_DEFAULT_PLATFORM = 12.0
+ZOMATO_DEFAULT_PLATFORM = 14.99
+DEFAULT_PACKAGING = 10.0
+
 GENERIC_WORDS = {
     "restaurant", "restaurants", "cafe", "kitchen", "india", "pure", "veg",
     "foods", "food", "express", "locality", "outlet", "store", "the", "by",
@@ -291,27 +297,36 @@ def _pick_best_target_pair(swiggy_opts: list, zomato_opts: list) -> list:
 
 
 def enrich_item(raw: dict) -> dict:
+    app_name = raw.get("app", "Swiggy")
+    def_del = SWIGGY_DEFAULT_DELIVERY if app_name == "Swiggy" else ZOMATO_DEFAULT_DELIVERY
+    def_plat = SWIGGY_DEFAULT_PLATFORM if app_name == "Swiggy" else ZOMATO_DEFAULT_PLATFORM
+
     base_price = round(float(raw.get("base_price") or 0), 2)
-    delivery_fee = round(float(raw.get("delivery_fee") if raw.get("delivery_fee") is not None else 35), 2)
-    packaging_fee = round(float(raw.get("packaging_fee") if raw.get("packaging_fee") is not None else 20), 2)
-    platform_fee = round(float(raw.get("platform_fee") if raw.get("platform_fee") is not None else 10), 2)
+    delivery_fee = round(float(raw["delivery_fee"]), 2) if raw.get("delivery_fee") is not None else def_del
+    delivery_fee_source = raw.get("delivery_fee_source") or "est"
+    packaging_fee = round(float(raw["packaging_fee"]), 2) if raw.get("packaging_fee") is not None else DEFAULT_PACKAGING
+    platform_fee = round(float(raw["platform_fee"]), 2) if raw.get("platform_fee") is not None else def_plat
     discount = round(float(raw.get("discount") or 0), 2)
-    gst = round(base_price * 0.05, 2)
+    gst = round(max(0.0, base_price - discount + packaging_fee) * 0.05 + platform_fee * 0.18, 2)
     final_price = round(max(0.0, base_price + delivery_fee + packaging_fee + platform_fee + gst - discount), 2)
-    dist_km = float(raw.get("distance_km") if raw.get("distance_km") is not None else 99.0)
+    dist_km = float(raw["distance_km"]) if raw.get("distance_km") is not None else 99.0
+    offers = raw.get("offers") if isinstance(raw.get("offers"), list) else []
 
     return {
-        "app": raw.get("app", "Swiggy"),
+        "app": app_name,
         "query_dish": raw.get("query_dish", ""),
         "restaurant": raw.get("restaurant", "Restaurant"),
+        "locality": raw.get("locality", ""),
         "dish_name": raw.get("dish_name", ""),
         "base_price": base_price,
         "delivery_fee": delivery_fee,
+        "delivery_fee_source": delivery_fee_source,
         "packaging_fee": packaging_fee,
         "platform_fee": platform_fee,
         "gst": gst,
         "discount": discount,
         "final_price": final_price,
+        "offers": offers,
         "distance_km": round(dist_km, 2),
         "is_open": bool(raw.get("is_open", True)),
         "same_dish_pair": True,
